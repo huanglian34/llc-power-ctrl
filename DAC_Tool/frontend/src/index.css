@@ -1,0 +1,162 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ================= Material Design 3 (Material You) Token System ================= */
+:root {
+  --md-bg: #f6f8fc;
+  --md-surface: #ffffff;
+  --md-surface-container: #edf2fa;
+  --md-surface-container-high: #e2e9f5;
+  --md-text: #191c20;
+  --md-text-muted: #5c6470;
+  --md-outline: rgba(25, 28, 32, 0.12);
+
+  /* Default Seed: Google Blue */
+  --md-primary: #1a73e8;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #d3e3fd;
+  --md-on-primary-container: #041e49;
+}
+
+:root.dark {
+  --md-bg: #111318;
+  --md-surface: #191c22;
+  --md-surface-container: #20242c;
+  --md-surface-container-high: #2a2f3a;
+  --md-text: #e3e6ec;
+  --md-text-muted: #9aa2b1;
+  --md-outline: rgba(227, 230, 236, 0.12);
+
+  --md-primary: #8ab4f8;
+  --md-on-primary: #062e6f;
+  --md-primary-container: #0842a0;
+  --md-on-primary-container: #d3e3fd;
+}
+
+/* Dynamic Seed: Teal / Instrument Green */
+:root[data-seed="teal"] {
+  --md-bg: #f4f9f7;
+  --md-surface-container: #e8f3ef;
+  --md-surface-container-high: #dcebe5;
+  --md-primary: #006c51;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #8cf5d0;
+  --md-on-primary-container: #002117;
+}
+:root.dark[data-seed="teal"] {
+  --md-bg: #0f1513;
+  --md-surface: #171e1c;
+  --md-surface-container: #1d2623;
+  --md-surface-container-high: #26312d;
+  --md-primary: #6fdab5;
+  --md-on-primary: #003829;
+  --md-primary-container: #00513c;
+  --md-on-primary-container: #8cf5d0;
+}
+
+/* Dynamic Seed: Warm Amber / Terracotta */
+:root[data-seed="amber"] {
+  --md-bg: #fcf8f5;
+  --md-surface-container: #f5ede6;
+  --md-surface-container-high: #ebe0d6;
+  --md-primary: #b55400;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #ffdcbe;
+  --md-on-primary-container: #3a1700;
+}
+:root.dark[data-seed="amber"] {
+  --md-bg: #171310;
+  --md-surface: #201b17;
+  --md-surface-container: #28211c;
+  --md-surface-container-high: #332a24;
+  --md-primary: #ffb878;
+  --md-on-primary: #4f2200;
+  --md-primary-container: #763500;
+  --md-on-primary-container: #ffdcbe;
+}
+
+/* Dynamic Seed: Pixel Violet */
+:root[data-seed="violet"] {
+  --md-bg: #f8f6fc;
+  --md-surface-container: #efeaf7;
+  --md-surface-container-high: #e4ddf0;
+  --md-primary: #6750a4;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #eaddff;
+  --md-on-primary-container: #21005d;
+}
+:root.dark[data-seed="violet"] {
+  --md-bg: #141218;
+  --md-surface: #1d1b22;
+  --md-surface-container: #24212b;
+  --md-surface-container-high: #2e2a37;
+  --md-primary: #d0bcff;
+  --md-on-primary: #381e72;
+  --md-primary-container: #4f378b;
+  --md-on-primary-container: #eaddff;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    background-color: var(--md-bg);
+    color: var(--md-text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", "Roboto", system-ui, sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Signature Material Design 3 Expressive Thick-Track Slider */
+input[type="range"].m3-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  border-radius: 9999px;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].m3-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 6px;
+  height: 24px;
+  border-radius: 9999px;
+  background: var(--slider-color, var(--md-primary));
+  box-shadow: 0 0 0 3px var(--md-surface), 0 1px 4px rgba(0, 0, 0, 0.25);
+  transition: transform 0.14s cubic-bezier(0.2, 0, 0, 1), width 0.14s ease;
+}
+
+input[type="range"].m3-slider:hover::-webkit-slider-thumb {
+  width: 8px;
+  transform: scaleY(1.06);
+}
+
+input[type="range"].m3-slider:active::-webkit-slider-thumb {
+  width: 5px;
+  transform: scaleY(1.12);
+}
+
+/* Subtle M3 Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 134, 145, 0.28);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 134, 145, 0.5);
+}

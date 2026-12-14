@@ -1,0 +1,136 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "编译",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\.vscode\\keil_task.ps1",
+        "-Action",
+        "build",
+        "-ProjectPath",
+        "${workspaceFolder}\\DAC\\MDK-ARM\\DAC.uvprojx"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": {
+        "owner": "armclang",
+        "fileLocation": [
+          "relative",
+          "${workspaceFolder}/DAC/MDK-ARM"
+        ],
+        "pattern": {
+          "regexp": "^(.*)\\((\\d+)(?:,(\\d+))?\\):\\s+(warning|error):\\s+(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "focus": false,
+        "clear": true
+      }
+    },
+    {
+      "label": "重编",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\.vscode\\keil_task.ps1",
+        "-Action",
+        "rebuild",
+        "-ProjectPath",
+        "${workspaceFolder}\\DAC\\MDK-ARM\\DAC.uvprojx"
+      ],
+      "group": "build",
+      "problemMatcher": {
+        "owner": "armclang",
+        "fileLocation": [
+          "relative",
+          "${workspaceFolder}/DAC/MDK-ARM"
+        ],
+        "pattern": {
+          "regexp": "^(.*)\\((\\d+)(?:,(\\d+))?\\):\\s+(warning|error):\\s+(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "focus": false,
+        "clear": true
+      }
+    },
+    {
+      "label": "烧录",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\.vscode\\keil_task.ps1",
+        "-Action",
+        "flash",
+        "-ProjectPath",
+        "${workspaceFolder}\\DAC\\MDK-ARM\\DAC.uvprojx"
+      ],
+      "group": "none",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "focus": false,
+        "clear": true
+      }
+    },
+    {
+      "label": "编译烧录",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "编译",
+        "烧录"
+      ],
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Clangd",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "${workspaceFolder}\\.vscode\\gen_compile_commands.py",
+        "--project",
+        "${workspaceFolder}\\DAC\\MDK-ARM\\DAC.uvprojx"
+      ],
+      "group": "none",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "focus": false,
+        "clear": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+#ifndef __PWM_DAC_H__
+#define __PWM_DAC_H__
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include "main.h"
+
+/* 硬件与 PWM 参数定义 */
+#define PWM_DAC_VREF_MV         2500U   /* 外部基准 V_REF 电压 (mV，TL431 = 2.50V，可按实测微调) */
+#define PWM_DAC_ARR             2499U   /* TIM1 ARR: 72MHz / 2500 = 28.8kHz，1 硬件计数 = 1mV */
+#define PWM_DAC_PERIOD          (PWM_DAC_ARR + 1U)
+#define PWM_DAC_CH3_TRIGGER_CCR (PWM_DAC_PERIOD / 2U) /* TIM1_CH3 在周期中点触发 DMA Burst 更新 CCR1/CCR2 */
+#define PWM_DAC_INVERT_OUTPUT   1U      /* 1: 外部推挽反相级(LOW 极性补偿); 0: 同相 */
+
+/* 一阶 Sigma-Delta 抖动超分倍数 (TIM1_CH3 -> DMA1_Channel6 Burst，0% CPU 占用)：10 倍 -> 0.1mV 步进 */
+#define PWM_DAC_DITHER_SCALE    10U
+#define PWM_DAC_VREF_01MV       (PWM_DAC_VREF_MV * PWM_DAC_DITHER_SCALE)
+
+/* 通道定义（与原理图一致：PA8=PWM_CV, PA9=PWM_CC） */
+#define PWM_DAC_CH_CV           0U      /* PA8: TIM1_CH1 -> PWM_CV */
+#define PWM_DAC_CH_CC           1U      /* PA9: TIM1_CH2 -> PWM_CC */
+#define PWM_DAC_CH_COUNT        2U
+
+void     PWM_DAC_Init(void);
+void     PWM_DAC_SetVoltage01Mv(uint8_t ch, uint16_t v_01mv);
+void     PWM_DAC_SetVoltageMv(uint8_t ch, uint16_t mv);
+void     PWM_DAC_SetDutyPermille(uint8_t ch, uint16_t permille);
+
+uint16_t PWM_DAC_GetVoltage01Mv(uint8_t ch);
+uint16_t PWM_DAC_GetVoltageMv(uint8_t ch);
+uint16_t PWM_DAC_GetDutyBp(uint8_t ch); /* 返回 0 ~ 10000 (0.00% ~ 100.00%) */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* __PWM_DAC_H__ */
