@@ -1,5 +1,6 @@
-import 'package:flutter/material.dart';
-import '../services/power_controller.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
+import '../models/power_models.dart';
 
 class SeedOption {
   final SeedTheme seed;
@@ -10,12 +11,12 @@ class SeedOption {
 }
 
 const List<SeedOption> kSeedOptions = [
+  SeedOption(SeedTheme.shadcn, Color(0xFF18181B), '极简工程'),
+  SeedOption(SeedTheme.cyber, Color(0xFFD4FF3E), '机能黑'),
   SeedOption(SeedTheme.blue, Color(0xFF1A73E8), '科技蓝'),
   SeedOption(SeedTheme.teal, Color(0xFF006C51), '仪器绿'),
   SeedOption(SeedTheme.amber, Color(0xFFB55400), '暖陶橙'),
   SeedOption(SeedTheme.violet, Color(0xFF6750A4), '紫罗兰'),
-  SeedOption(SeedTheme.cyber, Color(0xFFD4FF3E), '机能黑'),
-  SeedOption(SeedTheme.shadcn, Color(0xFF18181B), '极简工程'),
 ];
 
 Color seedToColor(SeedTheme seed) {
@@ -260,6 +261,67 @@ ThemeData _buildShadcnTheme(bool dark) {
   );
 }
 
+ShadColorScheme _buildCyberShadColorScheme() {
+  return const ShadColorScheme(
+    background: Color(0xFF0B0D0C),
+    foreground: Color(0xFFF1F5EE),
+    card: Color(0xFF121513),
+    cardForeground: Color(0xFFF1F5EE),
+    popover: Color(0xFF121513),
+    popoverForeground: Color(0xFFF1F5EE),
+    primary: Color(0xFFD4FF3E),
+    primaryForeground: Color(0xFF0B0D0C),
+    secondary: Color(0xFF1A1F1B),
+    secondaryForeground: Color(0xFFD4FF3E),
+    muted: Color(0xFF1A1F1B),
+    mutedForeground: Color(0xFF8B9789),
+    accent: Color(0xFF232B14),
+    accentForeground: Color(0xFFD4FF3E),
+    destructive: Color(0xFFFF4D6D),
+    destructiveForeground: Colors.white,
+    border: Color(0xFF2D362B),
+    input: Color(0xFF2D362B),
+    ring: Color(0xFFD4FF3E),
+    selection: Color(0xFF3A4A1C),
+  );
+}
+
+ShadThemeData buildShadTheme(SeedTheme seed, bool dark) {
+  final isCyber = seed == SeedTheme.cyber;
+  final effectiveDark = isCyber ? true : dark;
+  final colorScheme = switch (seed) {
+    SeedTheme.cyber => _buildCyberShadColorScheme(),
+    SeedTheme.shadcn => effectiveDark
+        ? const ShadZincColorScheme.dark(
+            background: Color(0xFF09090B),
+            card: Color(0xFF111113),
+          )
+        : const ShadZincColorScheme.light(
+            background: Color(0xFFFAFAFA),
+            card: Color(0xFFFFFFFF),
+          ),
+    SeedTheme.blue => effectiveDark
+        ? const ShadBlueColorScheme.dark()
+        : const ShadBlueColorScheme.light(),
+    SeedTheme.teal => effectiveDark
+        ? const ShadGreenColorScheme.dark()
+        : const ShadGreenColorScheme.light(),
+    SeedTheme.amber => effectiveDark
+        ? const ShadOrangeColorScheme.dark()
+        : const ShadOrangeColorScheme.light(),
+    SeedTheme.violet => effectiveDark
+        ? const ShadVioletColorScheme.dark()
+        : const ShadVioletColorScheme.light(),
+  };
+
+  return ShadThemeData(
+    brightness: effectiveDark ? Brightness.dark : Brightness.light,
+    colorScheme: colorScheme,
+    radius: BorderRadius.circular(isCyber ? 4 : 10),
+    textTheme: ShadTextTheme(family: 'SmileySans'),
+  );
+}
+
 ThemeData buildAppTheme(SeedTheme seed, bool dark) {
   if (seed == SeedTheme.cyber) {
     return _buildCyberDarkTheme();
@@ -334,9 +396,10 @@ const TextStyle kMonoStyle = TextStyle(
 );
 
 const TextStyle kDisplayNumStyle = TextStyle(
-  fontFamily: 'JetBrainsMono',
-  fontWeight: FontWeight.w700,
+  fontFamily: 'Teko',
+  fontWeight: FontWeight.w600,
   fontFamilyFallback: [
+    'JetBrainsMono',
     'SmileySans',
     'Microsoft YaHei UI',
     'Noto Sans CJK SC',
@@ -346,6 +409,23 @@ const TextStyle kDisplayNumStyle = TextStyle(
 );
 
 void showAppToast(BuildContext context, String msg, {bool isError = false}) {
+  final toaster = ShadToaster.maybeOf(context);
+  if (toaster != null) {
+    toaster.show(
+      isError
+          ? ShadToast.destructive(
+              title: const Text('操作提示'),
+              description: Text(msg),
+              duration: const Duration(milliseconds: 2600),
+            )
+          : ShadToast(
+              description: Text(msg),
+              duration: const Duration(milliseconds: 2200),
+            ),
+    );
+    return;
+  }
+
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;
   messenger.hideCurrentSnackBar();
@@ -361,7 +441,7 @@ void showAppToast(BuildContext context, String msg, {bool isError = false}) {
       ),
       backgroundColor: isError ? const Color(0xFFE11D48) : null,
       behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       duration: const Duration(milliseconds: 2400),
     ),
   );

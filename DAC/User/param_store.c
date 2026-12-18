@@ -6,19 +6,21 @@
 #include <string.h>
 
 #define PARAM_STORE_MAGIC           0x4C4C4331U /* "LLC1" */
-#define PARAM_STORE_VERSION         1U
+#define PARAM_STORE_VERSION         2U
 
 typedef struct
 {
-    uint32_t magic;
-    uint16_t version;
-    uint16_t reserved;
-    uint16_t dac_gain_x10000[PWM_DAC_CH_COUNT];
-    int16_t  dac_offset_01mv[PWM_DAC_CH_COUNT];
-    uint16_t vdda_mv;
-    uint16_t isense_mv_per_a;
-    uint16_t crc16;
-    uint16_t pad;
+    uint32_t            magic;
+    uint16_t            version;
+    uint8_t             vout_cal_count;
+    uint8_t             reserved;
+    uint16_t            dac_gain_x10000[PWM_DAC_CH_COUNT];
+    int16_t             dac_offset_01mv[PWM_DAC_CH_COUNT];
+    uint16_t            vdda_mv;
+    uint16_t            isense_mv_per_a;
+    PowerVoutCalPoint_t vout_cal_pts[POWER_VOUT_CAL_MAX_POINTS];
+    uint16_t            crc16;
+    uint16_t            pad;
 } CalibStore_t;
 
 /**
@@ -76,6 +78,7 @@ uint8_t ParamStore_Load(void)
     (void)PWM_DAC_SetOffset01Mv(PWM_DAC_CH_CC, cfg.dac_offset_01mv[PWM_DAC_CH_CC]);
     /* VDDA 每次上电由内部 1.2V VREFINT 自动反推，不从 Flash 覆盖 */
     (void)ADC_Monitor_SetIsenseMvPerA(cfg.isense_mv_per_a);
+    (void)Power_VoutCal_LoadTable(cfg.vout_cal_pts, cfg.vout_cal_count);
 
     return 1U;
 }
@@ -93,17 +96,28 @@ uint8_t ParamStore_Save(void)
         return 0U;
     }
 
+    /* 若上位机向暂存区写入了新多点校准表，先做完整性/单调性/局部斜率校验，不通过则拒绝刷写 Flash */
+    if (Power_VoutCal_CommitStaging() == 0U)
+    {
+        return 0U;
+    }
+
     /* 1. 打包当前生效校准参数并计算 CRC16 */
     CalibStore_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.magic = PARAM_STORE_MAGIC;
     cfg.version = PARAM_STORE_VERSION;
+    cfg.vout_cal_count = Power_VoutCal_GetCount();
     cfg.dac_gain_x10000[PWM_DAC_CH_CV] = PWM_DAC_GetGainX10000(PWM_DAC_CH_CV);
     cfg.dac_offset_01mv[PWM_DAC_CH_CV] = PWM_DAC_GetOffset01Mv(PWM_DAC_CH_CV);
     cfg.dac_gain_x10000[PWM_DAC_CH_CC] = PWM_DAC_GetGainX10000(PWM_DAC_CH_CC);
     cfg.dac_offset_01mv[PWM_DAC_CH_CC] = PWM_DAC_GetOffset01Mv(PWM_DAC_CH_CC);
     cfg.vdda_mv = ADC_Monitor_GetVddaMv();
     cfg.isense_mv_per_a = ADC_Monitor_GetIsenseMvPerA();
+    for (uint8_t i = 0U; i < cfg.vout_cal_count && i < POWER_VOUT_CAL_MAX_POINTS; i++)
+    {
+        (void)Power_VoutCal_GetPoint(i, &cfg.vout_cal_pts[i]);
+    }
     cfg.crc16 = store_crc16((const uint8_t *)&cfg, (uint16_t)offsetof(CalibStore_t, crc16));
 
     FLASH_EraseInitTypeDef erase_cfg;
@@ -158,5 +172,6 @@ uint8_t ParamStore_ResetCalib(void)
         return 0U;
     }
     PWM_DAC_ResetCalib();
+    Power_VoutCal_Reset();
     return ParamStore_Save();
 }

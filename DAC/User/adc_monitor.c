@@ -1,5 +1,6 @@
 #include "adc_monitor.h"
 #include "adc.h"
+#include "power_ctrl.h"
 
 #define ADC_POLL_PERIOD_MS      10U
 #define ADC_FULL_SCALE          4095U
@@ -107,10 +108,18 @@ static int16_t ntc_raw_to_01c(uint16_t raw)
  */
 static void update_physical_values(void)
 {
-    /* 1. 输出电压 VOUT：直接由 raw 一步定点四舍五入还原 (max 4095*3600*25 ≈ 3.68e8 < UINT32_MAX)，避免先取整 mV 再 ×25 放大误差 */
-    uint32_t v_den = (uint32_t)ADC_FULL_SCALE * ADC_VOUT_DIV_DEN;
-    uint32_t v_num = (uint32_t)s_meas.raw[ADC_CH_VOUT] * s_vdda_mv * ADC_VOUT_DIV_NUM;
-    s_meas.vout_mv = (v_num + (v_den / 2U)) / v_den;
+    /* 1. 输出电压 VOUT：优先使用多点分段校准表直接由 ADC raw 插值还原（消除分压电阻与 VREFINT 偏差） */
+    uint32_t cal_vout_mv = 0U;
+    if (Power_VoutCal_AdcRawToMv(s_meas.raw[ADC_CH_VOUT], &cal_vout_mv) != 0U)
+    {
+        s_meas.vout_mv = cal_vout_mv;
+    }
+    else
+    {
+        uint32_t v_den = (uint32_t)ADC_FULL_SCALE * ADC_VOUT_DIV_DEN;
+        uint32_t v_num = (uint32_t)s_meas.raw[ADC_CH_VOUT] * s_vdda_mv * ADC_VOUT_DIV_NUM;
+        s_meas.vout_mv = (v_num + (v_den / 2U)) / v_den;
+    }
 
     /* 2. 双路 DAC 缓冲输出回采电压 */
     s_meas.dac_cv_mv = adc_raw_to_mv(s_meas.raw[ADC_CH_DAC_CV]);

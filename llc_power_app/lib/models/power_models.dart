@@ -1,5 +1,9 @@
 import 'dart:convert';
 
+enum SeedTheme { blue, teal, amber, violet, cyber, shadcn }
+
+enum DisplayFilterMode { off, balanced, steady }
+
 class ConnectionStatus {
   final bool connected;
   final String mode; // 'ble'
@@ -65,7 +69,7 @@ class DeviceInfo {
     this.protoVer = '--',
     this.fwVer = '--',
     this.voutMinV = 39.27,
-    this.voutMaxV = 79.60,
+    this.voutMaxV = 77.00,
     this.ioutMaxA = 25.0,
     this.dcvMv = 0,
     this.dccMv = 0,
@@ -479,4 +483,23 @@ class ChannelRecommendation {
     required this.estAfterRmseMv,
     required this.inRange,
   });
+}
+
+class VoutCalPoint {
+  final int idx;
+  final int count;
+  final int voutMv;
+  final int dac01Mv;
+  final int adcRaw;
+
+  const VoutCalPoint({
+    required this.idx,
+    required this.count,
+    required this.voutMv,
+    required this.dac01Mv,
+    this.adcRaw = 0,
+  });
+
+  double get voutV => voutMv / 1000.0;
+  double get dacV => dac01Mv / 10000.0;
 }

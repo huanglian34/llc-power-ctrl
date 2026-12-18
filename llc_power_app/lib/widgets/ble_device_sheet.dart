@@ -1,11 +1,12 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../core/protocol.dart';
-import '../models/power_models.dart';
-import '../services/power_controller.dart';
+import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
+import 'motion_widgets.dart';
 
 Future<void> showBleDeviceSheet(BuildContext context) {
   return showModalBottomSheet<void>(
@@ -20,14 +21,14 @@ Future<void> showBleDeviceSheet(BuildContext context) {
   );
 }
 
-class _BleDeviceSheetBody extends StatefulWidget {
+class _BleDeviceSheetBody extends ConsumerStatefulWidget {
   const _BleDeviceSheetBody();
 
   @override
-  State<_BleDeviceSheetBody> createState() => _BleDeviceSheetBodyState();
+  ConsumerState<_BleDeviceSheetBody> createState() => _BleDeviceSheetBodyState();
 }
 
-class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
+class _BleDeviceSheetBodyState extends ConsumerState<_BleDeviceSheetBody> {
   final TextEditingController _queryCtrl = TextEditingController();
   bool _hideUnknown = false;
   bool _onlyRecommended = false;
@@ -37,8 +38,8 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final ctrl = context.read<PowerController>();
-      if (ctrl.bleDevices.isEmpty && !ctrl.scanning && !ctrl.status.connected) {
+      final conn = ref.read(connectionProvider);
+      if (conn.bleDevices.isEmpty && !conn.scanning && !conn.status.connected) {
         _runScan();
       }
     });
@@ -51,9 +52,10 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
   }
 
   Future<void> _runScan() async {
-    final ctrl = context.read<PowerController>();
     try {
-      final devs = await ctrl.scanBle(timeoutSeconds: 4);
+      final devs = await ref
+          .read(connectionProvider.notifier)
+          .scanBle(timeoutSeconds: 4);
       if (mounted) {
         showAppToast(context, '发现 ${devs.length} 个 BLE 设备');
       }
@@ -65,12 +67,20 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
     }
   }
 
-  Future<void> _connect(String address) async {
-    final ctrl = context.read<PowerController>();
+  Future<void> _connect(String address, {String? name}) async {
     try {
-      await ctrl.connectBle(address);
+      await ref.read(connectionProvider.notifier).connectBle(address);
       if (mounted) {
-        showAppToast(context, '已连接 $address');
+        final st = ref.read(connectionProvider).status;
+        final label = (st.targetName.isNotEmpty &&
+                st.targetName.toLowerCase() != 'unknown')
+            ? st.targetName
+            : ((name != null &&
+                    name.isNotEmpty &&
+                    name.toLowerCase() != 'unknown')
+                ? name
+                : address);
+        showAppToast(context, '已连接 $label');
         Navigator.of(context).pop();
       }
     } catch (e) {
@@ -107,10 +117,10 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = context.watch<PowerController>();
+    final conn = ref.watch(connectionProvider);
     final cs = Theme.of(context).colorScheme;
-    final status = ctrl.status;
-    final filtered = _filter(ctrl.bleDevices);
+    final status = conn.status;
+    final filtered = _filter(conn.bleDevices);
 
     return DraggableScrollableSheet(
       initialChildSize: 0.78,
@@ -132,15 +142,9 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
+                  ShadBadge.secondary(
                     child: Text(
-                      '${filtered.length}/${ctrl.bleDevices.length}',
+                      '${filtered.length}/${conn.bleDevices.length}',
                       style: kMonoStyle.copyWith(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -149,43 +153,91 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
                   ),
                   const Spacer(),
                   if (status.connected)
-                    FilledButton.tonalIcon(
+                    ShadButton.destructive(
+                      size: ShadButtonSize.sm,
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                       onPressed: () async {
-                        await ctrl.disconnect();
+                        await ref.read(connectionProvider.notifier).disconnect();
                         if (context.mounted) {
                           showAppToast(context, '已断开连接');
                         }
                       },
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.red.withValues(alpha: 0.14),
-                        foregroundColor: Colors.red.shade600,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        minimumSize: const Size(0, 34),
-                      ),
-                      icon: const Icon(Icons.link_off, size: 16),
-                      label: const Text('断开', style: TextStyle(fontSize: 12)),
+                      leading: const Icon(LucideIcons.unlink, size: 14),
+                      child: const Text('断开', style: TextStyle(fontSize: 12)),
                     )
                   else
-                    FilledButton.tonalIcon(
-                      onPressed: ctrl.scanning ? null : _runScan,
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        minimumSize: const Size(0, 34),
-                      ),
-                      icon: ctrl.scanning
+                    ShadButton(
+                      size: ShadButtonSize.sm,
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      enabled: !conn.scanning,
+                      onPressed: _runScan,
+                      leading: conn.scanning
                           ? const SizedBox(
-                              width: 14,
-                              height: 14,
+                              width: 13,
+                              height: 13,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Icon(Icons.refresh, size: 16),
-                      label: Text(
-                        ctrl.scanning ? '扫描中' : '扫描',
+                          : const Icon(LucideIcons.refreshCw, size: 14),
+                      child: Text(
+                        conn.scanning ? '扫描中' : '扫描',
                         style: const TextStyle(fontSize: 12),
                       ),
                     ),
                 ],
               ),
+            ),
+
+            // Connecting / Scanning animated progress strip
+            ConnectingProgressBar(
+              active: conn.connecting || conn.scanning,
+              color: conn.connecting ? Colors.amber.shade700 : cs.primary,
+            ),
+
+            // Connecting banner
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              child: conn.connecting
+                  ? Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Colors.amber.shade700.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.amber.shade800,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '正在连接 ${conn.selectedBleAddress} 并发现透传服务...',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.amber.shade900,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : const SizedBox.shrink(),
             ),
 
             // Connected strip
@@ -301,9 +353,9 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
                               size: 40, color: cs.outline),
                           const SizedBox(height: 10),
                           Text(
-                            ctrl.scanning
+                            conn.scanning
                                 ? '正在扫描周围蓝牙设备...'
-                                : ctrl.bleDevices.isEmpty
+                                : conn.bleDevices.isEmpty
                                     ? '暂无扫描结果，请点击右上角「扫描」'
                                     : '当前筛选条件下无匹配设备',
                             style: TextStyle(color: cs.outline, fontSize: 13),
@@ -320,53 +372,99 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
                         final isCurrConn = status.connected &&
                             status.target.toLowerCase() ==
                                 d.address.toLowerCase();
+                        final isConnectingThis = conn.connecting &&
+                            conn.selectedBleAddress.toLowerCase() ==
+                                d.address.toLowerCase();
                         final isExp = _expanded.contains(d.address);
 
-                        return Container(
-                          color: isCurrConn
-                              ? Colors.green.withValues(alpha: 0.08)
-                              : null,
+                        return AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          color: isConnectingThis
+                              ? Colors.amber.withValues(alpha: 0.1)
+                              : isCurrConn
+                                  ? Colors.green.withValues(alpha: 0.08)
+                                  : null,
                           child: Column(
                             children: [
                               ListTile(
                                 contentPadding: const EdgeInsets.symmetric(
                                     horizontal: 16, vertical: 4),
                                 onTap: () {
-                                  if (status.connected) {
-                                    setState(() {
-                                      if (isExp) {
-                                        _expanded.remove(d.address);
-                                      } else {
-                                        _expanded.add(d.address);
-                                      }
-                                    });
-                                  } else if (!ctrl.connecting) {
-                                    _connect(d.address);
-                                  }
+                                  setState(() {
+                                    if (isExp) {
+                                      _expanded.remove(d.address);
+                                    } else {
+                                      _expanded.add(d.address);
+                                    }
+                                  });
                                 },
                                 title: Row(
                                   children: [
                                     Expanded(
-                                      child: Text(
-                                        d.name,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 14,
-                                        ),
+                                      child: Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              d.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w600,
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                          ),
+                                          if (d.recommended &&
+                                              !isConnectingThis) ...[
+                                            const SizedBox(width: 6),
+                                            const _MiniBadge(
+                                                text: '推荐',
+                                                color: Colors.green),
+                                          ],
+                                          if (isCurrConn) ...[
+                                            const SizedBox(width: 6),
+                                            const _MiniBadge(
+                                                text: '已连接',
+                                                color: Colors.teal),
+                                          ],
+                                        ],
                                       ),
                                     ),
-                                    if (d.recommended) ...[
-                                      const SizedBox(width: 6),
+                                    const SizedBox(width: 6),
+                                    if (isConnectingThis)
                                       const _MiniBadge(
-                                          text: '推荐', color: Colors.green),
-                                    ],
-                                    if (isCurrConn) ...[
-                                      const SizedBox(width: 6),
-                                      const _MiniBadge(
-                                          text: '已连接', color: Colors.teal),
-                                    ],
+                                          text: '连接中', color: Colors.amber)
+                                    else if (isCurrConn)
+                                      ShadButton.destructive(
+                                        size: ShadButtonSize.sm,
+                                        height: 26,
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10),
+                                        onPressed: () async {
+                                          await ref
+                                              .read(connectionProvider.notifier)
+                                              .disconnect();
+                                          if (context.mounted) {
+                                            showAppToast(context, '已断开连接');
+                                          }
+                                        },
+                                        child: const Text('断开',
+                                            style: TextStyle(fontSize: 11)),
+                                      )
+                                    else
+                                      ShadButton(
+                                        size: ShadButtonSize.sm,
+                                        height: 26,
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10),
+                                        enabled: !conn.connecting,
+                                        onPressed: () => _connect(
+                                          d.address,
+                                          name: d.name,
+                                        ),
+                                        child: const Text('连接',
+                                            style: TextStyle(fontSize: 11)),
+                                      ),
                                   ],
                                 ),
                                 subtitle: Column(
@@ -407,16 +505,41 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
                                 trailing: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    _SignalBadge(rssi: d.rssi),
+                                    AnimatedSwitcher(
+                                      duration:
+                                          const Duration(milliseconds: 180),
+                                      child: isConnectingThis
+                                          ? Padding(
+                                              key: const ValueKey('connecting'),
+                                              padding: const EdgeInsets.only(
+                                                  right: 6),
+                                              child: SizedBox(
+                                                width: 18,
+                                                height: 18,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  color: Colors.amber.shade700,
+                                                ),
+                                              ),
+                                            )
+                                          : _SignalBadge(
+                                              key: const ValueKey('signal'),
+                                              rssi: d.rssi,
+                                            ),
+                                    ),
                                     const SizedBox(width: 4),
                                     IconButton(
                                       visualDensity: VisualDensity.compact,
                                       tooltip: '展开广播数据',
-                                      icon: Icon(
-                                        isExp
-                                            ? Icons.expand_less
-                                            : Icons.expand_more,
-                                        size: 20,
+                                      icon: AnimatedRotation(
+                                        turns: isExp ? 0.5 : 0.0,
+                                        duration:
+                                            const Duration(milliseconds: 180),
+                                        child: const Icon(
+                                          Icons.expand_more,
+                                          size: 20,
+                                        ),
                                       ),
                                       onPressed: () {
                                         setState(() {
@@ -431,7 +554,13 @@ class _BleDeviceSheetBodyState extends State<_BleDeviceSheetBody> {
                                   ],
                                 ),
                               ),
-                              if (isExp) _buildAdvDrawer(context, d, cs),
+                              AnimatedSize(
+                                duration: const Duration(milliseconds: 220),
+                                curve: Curves.easeOutCubic,
+                                child: isExp
+                                    ? _buildAdvDrawer(context, d, cs)
+                                    : const SizedBox.shrink(),
+                              ),
                             ],
                           ),
                         );
@@ -598,7 +727,7 @@ class _MiniBadge extends StatelessWidget {
 class _SignalBadge extends StatelessWidget {
   final int rssi;
 
-  const _SignalBadge({required this.rssi});
+  const _SignalBadge({super.key, required this.rssi});
 
   @override
   Widget build(BuildContext context) {

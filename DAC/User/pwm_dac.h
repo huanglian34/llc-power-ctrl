@@ -36,6 +36,7 @@ extern "C" {
 
 void     PWM_DAC_Init(void);
 void     PWM_DAC_SetVoltage01Mv(uint8_t ch, uint16_t v_01mv);
+void     PWM_DAC_SetRawVoltage01Mv(uint8_t ch, uint16_t v_01mv);
 void     PWM_DAC_SetVoltageMv(uint8_t ch, uint16_t mv);
 void     PWM_DAC_SetDutyPermille(uint8_t ch, uint16_t permille);
 

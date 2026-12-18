@@ -1,6 +1,7 @@
 #include "power_ctrl.h"
 #include "adc_monitor.h"
 #include "pwm_dac.h"
+#include <string.h>
 
 static PowerState_t s_state = POWER_STATE_STANDBY;
 static uint8_t      s_fault_flags = POWER_FAULT_NONE;
@@ -13,6 +14,15 @@ static uint32_t     s_otp_start_tick = 0U;
 static uint32_t     s_ovp_limit_mv = POWER_OVP_LIMIT_MV;
 static uint32_t     s_ocp_limit_ma = POWER_OCP_LIMIT_MA;
 static int16_t      s_otp_limit_01c = POWER_OTP_LIMIT_01C;
+static uint32_t     s_target_vout_mv = POWER_VOUT_MIN_MV;
+
+/* 输出电压多点分段校准表：生效表 + 上位机逐点写入暂存表 */
+static PowerVoutCalPoint_t s_vout_cal_active[POWER_VOUT_CAL_MAX_POINTS];
+static uint8_t             s_vout_cal_active_cnt = 0U;
+static PowerVoutCalPoint_t s_vout_cal_staging[POWER_VOUT_CAL_MAX_POINTS];
+static uint8_t             s_vout_cal_staging_cnt = 0U;
+static uint16_t            s_vout_cal_staging_mask = 0U;
+static uint8_t             s_vout_cal_staging_dirty = 0U;
 
 /* 硬件极性：PB11 (MCU_BLK) = SET -> Q20导通 -> 光耦U28导通 -> 拉低原边BLK -> 关断LLC */
 static void hw_llc_disable(void)
@@ -53,6 +63,7 @@ void Power_Init(void)
     s_ovp_start_tick = 0U;
     s_ocp_start_tick = 0U;
     s_otp_start_tick = 0U;
+    s_target_vout_mv = POWER_VOUT_MIN_MV;
 }
 
 /**
@@ -100,7 +111,59 @@ void Power_ClearFault(void)
 }
 
 /**
- * @brief  按目标输出电压计算并更新 DAC_CV 设定值（反相线性：VOUT 越高 DAC_CV 越低）
+ * @brief  使用多点分段校准表将目标输出电压线性插值（含首尾外推）为原始 DAC_CV (0.1mV)
+ */
+static uint16_t vout_lut_interp_dac_01mv(uint32_t vout_mv)
+{
+    uint8_t n = s_vout_cal_active_cnt;
+    uint8_t idx = 0U;
+
+    if (vout_mv <= s_vout_cal_active[0].vout_mv)
+    {
+        idx = 0U;
+    }
+    else if (vout_mv >= s_vout_cal_active[n - 1U].vout_mv)
+    {
+        idx = (uint8_t)(n - 2U);
+    }
+    else
+    {
+        for (uint8_t i = 0U; i < (uint8_t)(n - 1U); i++)
+        {
+            if (vout_mv <= s_vout_cal_active[i + 1U].vout_mv)
+            {
+                idx = i;
+                break;
+            }
+        }
+    }
+
+    int64_t v0 = (int64_t)s_vout_cal_active[idx].vout_mv;
+    int64_t v1 = (int64_t)s_vout_cal_active[idx + 1U].vout_mv;
+    int64_t d0 = (int64_t)s_vout_cal_active[idx].dac_01mv;
+    int64_t d1 = (int64_t)s_vout_cal_active[idx + 1U].dac_01mv;
+
+    int64_t dv_seg = v1 - v0;
+    int64_t dd_seg = d1 - d0; /* 反相控制，恒为负数 */
+    int64_t dv_req = (int64_t)vout_mv - v0;
+    int64_t num = dv_req * dd_seg;
+    int64_t delta = (num >= 0) ? ((num + (dv_seg / 2)) / dv_seg)
+                               : ((num - (dv_seg / 2)) / dv_seg);
+
+    int32_t dac = (int32_t)(d0 + delta);
+    if (dac < 0)
+    {
+        dac = 0;
+    }
+    if (dac > (int32_t)PWM_DAC_VREF_01MV)
+    {
+        dac = (int32_t)PWM_DAC_VREF_01MV;
+    }
+    return (uint16_t)dac;
+}
+
+/**
+ * @brief  按目标输出电压计算并更新 DAC_CV 设定值（优先使用多点分段校准表，未建表时回退理论公式）
  * @param  vout_mv 目标输出电压，单位 mV（限幅 39272 ~ 79603 mV）
  */
 void Power_SetTargetVoutMv(uint32_t vout_mv)
@@ -114,8 +177,18 @@ void Power_SetTargetVoutMv(uint32_t vout_mv)
         vout_mv = POWER_VOUT_MIN_MV;
     }
 
-    /* diff_mv <= 40331，使用 64 位定点四舍五入避免 diff_mv * 100000 逼近 UINT32_MAX */
-    uint32_t diff_mv = POWER_VOUT_MAX_MV - vout_mv;
+    s_target_vout_mv = vout_mv;
+
+    if (s_vout_cal_active_cnt >= 2U)
+    {
+        /* 端到端多点校准表已直接包含硬件全链路误差，绕过 PWM_DAC 线性补偿避免双重校准 */
+        uint16_t dac_raw = vout_lut_interp_dac_01mv(vout_mv);
+        PWM_DAC_SetRawVoltage01Mv(PWM_DAC_CH_CV, dac_raw);
+        return;
+    }
+
+    /* 未启用多点校准表时，回退至标称理论公式 + PWM_DAC 线性补偿 */
+    uint32_t diff_mv = (POWER_VOUT_NOM_MAX_MV > vout_mv) ? (POWER_VOUT_NOM_MAX_MV - vout_mv) : 0U;
     uint32_t dac_01mv = (uint32_t)(((uint64_t)diff_mv * 100000ULL + (POWER_VOUT_SLOPE_X10000 / 2U))
                         / POWER_VOUT_SLOPE_X10000);
     PWM_DAC_SetVoltage01Mv(PWM_DAC_CH_CV, (uint16_t)dac_01mv);
@@ -266,12 +339,20 @@ uint8_t Power_IsCcMode(void)
         return 0U;
     }
 
-    /* 由当前 DAC_CV/CC 推算目标输出电压与限流值 */
-    uint32_t dac_cv = PWM_DAC_GetVoltage01Mv(PWM_DAC_CH_CV);
-    uint32_t dac_cc = PWM_DAC_GetVoltage01Mv(PWM_DAC_CH_CC);
-    uint32_t v_drop = (uint32_t)(((uint64_t)dac_cv * POWER_VOUT_SLOPE_X10000 + 50000ULL) / 100000ULL);
-    uint32_t v_target_mv = (POWER_VOUT_MAX_MV > v_drop) ? (POWER_VOUT_MAX_MV - v_drop) : 0U;
+    /* 优先使用缓存的目标输出电压（多点校准生效时无需用固定公式反推）；DAC_CC 仍由当前设定换算 */
+    uint32_t v_target_mv = s_target_vout_mv;
+    if (s_vout_cal_active_cnt < 2U)
+    {
+        uint32_t dac_cv = PWM_DAC_GetVoltage01Mv(PWM_DAC_CH_CV);
+        uint32_t v_drop = (uint32_t)(((uint64_t)dac_cv * POWER_VOUT_SLOPE_X10000 + 50000ULL) / 100000ULL);
+        v_target_mv = (POWER_VOUT_NOM_MAX_MV > v_drop) ? (POWER_VOUT_NOM_MAX_MV - v_drop) : 0U;
+        if (v_target_mv > POWER_VOUT_MAX_MV)
+        {
+            v_target_mv = POWER_VOUT_MAX_MV;
+        }
+    }
 
+    uint32_t dac_cc = PWM_DAC_GetVoltage01Mv(PWM_DAC_CH_CC);
     uint32_t iref_01mv = (dac_cc * POWER_IREF_GAIN_X10000 + 5000U) / 10000U + POWER_IREF_OFFSET_01MV;
     uint32_t i_target_ma = (iref_01mv * 100U) / ADC_Monitor_GetIsenseMvPerA();
 
@@ -339,5 +420,284 @@ uint8_t Power_SetOtpLimit01C(int16_t t_01c)
 {
     if (t_01c < 500 || t_01c > 1150) return 0U;
     s_otp_limit_01c = t_01c;
+    return 1U;
+}
+
+/* ======================== 输出电压多点分段校准表管理 ======================== */
+
+/**
+ * @brief  校验整张多点校准表的合法性（点数、幅值、严格单调性、每段局部斜率）
+ * @return 1: 合法; 0: 存在越界、非单调或局部斜率异常
+ */
+uint8_t Power_VoutCal_ValidateTable(const PowerVoutCalPoint_t *pts, uint8_t count)
+{
+    if (count == 0U)
+    {
+        return 1U;
+    }
+    if (pts == NULL || count < 2U || count > POWER_VOUT_CAL_MAX_POINTS)
+    {
+        return 0U;
+    }
+
+    uint8_t has_adc_any = 0U;
+    uint8_t has_adc_all = 1U;
+    for (uint8_t i = 0U; i < count; i++)
+    {
+        if (pts[i].vout_mv < POWER_VOUT_CAL_V_MIN_MV ||
+            pts[i].vout_mv > POWER_VOUT_CAL_V_MAX_MV ||
+            pts[i].dac_01mv > PWM_DAC_VREF_01MV ||
+            pts[i].adc_raw > 4095U)
+        {
+            return 0U;
+        }
+        if (pts[i].adc_raw > 0U)
+        {
+            has_adc_any = 1U;
+        }
+        else
+        {
+            has_adc_all = 0U;
+        }
+    }
+
+    /* ADC 原始值要么全部未提供(0)，要么全部有效且随电压严格递增 */
+    if (has_adc_any != 0U && has_adc_all == 0U)
+    {
+        return 0U;
+    }
+
+    for (uint8_t i = 0U; i < (uint8_t)(count - 1U); i++)
+    {
+        if (pts[i + 1U].vout_mv <= pts[i].vout_mv)
+        {
+            return 0U;
+        }
+        uint32_t dv_mv = pts[i + 1U].vout_mv - pts[i].vout_mv;
+        if (dv_mv < POWER_VOUT_CAL_MIN_STEP_MV)
+        {
+            return 0U;
+        }
+        if (pts[i].dac_01mv <= pts[i + 1U].dac_01mv)
+        {
+            return 0U;
+        }
+        if (has_adc_all != 0U && pts[i + 1U].adc_raw <= pts[i].adc_raw)
+        {
+            return 0U;
+        }
+        uint32_t dd_01mv = (uint32_t)(pts[i].dac_01mv - pts[i + 1U].dac_01mv);
+        uint64_t slope_x10000 = ((uint64_t)dv_mv * 100000ULL) / (uint64_t)dd_01mv;
+        if (slope_x10000 < (uint64_t)POWER_VOUT_CAL_SLOPE_MIN ||
+            slope_x10000 > (uint64_t)POWER_VOUT_CAL_SLOPE_MAX)
+        {
+            return 0U;
+        }
+    }
+
+    return 1U;
+}
+
+/**
+ * @brief  向 RAM 暂存区写入单个校准点（不立即改变生效表，待 Commit/Save 时整体校验生效）
+ * @param  idx         点索引 (0 ~ total_count-1)
+ * @param  total_count 总点数 (0 表示清空表；否则 2 ~ POWER_VOUT_CAL_MAX_POINTS)
+ * @param  vout_mv     高精度仪表实测电压 (mV)
+ * @param  dac_01mv    对应的原始 DAC_CV 设定值 (0.1mV)
+ * @param  adc_raw     对应的 ADC_CH_VOUT 滤波原始值 (0~4095，0 表示不启用 ADC 分段校准)
+ * @return 1: 暂存成功; 0: 参数越界
+ */
+uint8_t Power_VoutCal_StagePoint(uint8_t idx, uint8_t total_count, uint32_t vout_mv, uint16_t dac_01mv, uint16_t adc_raw)
+{
+    if (total_count == 0U)
+    {
+        s_vout_cal_staging_cnt = 0U;
+        s_vout_cal_staging_mask = 0U;
+        s_vout_cal_staging_dirty = 1U;
+        return 1U;
+    }
+
+    if (total_count < 2U || total_count > POWER_VOUT_CAL_MAX_POINTS || idx >= total_count)
+    {
+        return 0U;
+    }
+    if (vout_mv < POWER_VOUT_CAL_V_MIN_MV ||
+        vout_mv > POWER_VOUT_CAL_V_MAX_MV ||
+        dac_01mv > PWM_DAC_VREF_01MV ||
+        adc_raw > 4095U)
+    {
+        return 0U;
+    }
+
+    if (idx == 0U || total_count != s_vout_cal_staging_cnt)
+    {
+        s_vout_cal_staging_cnt = total_count;
+        s_vout_cal_staging_mask = 0U;
+    }
+
+    s_vout_cal_staging[idx].vout_mv = vout_mv;
+    s_vout_cal_staging[idx].dac_01mv = dac_01mv;
+    s_vout_cal_staging[idx].adc_raw = adc_raw;
+    s_vout_cal_staging_mask |= (uint16_t)(1U << idx);
+    s_vout_cal_staging_dirty = 1U;
+    return 1U;
+}
+
+/**
+ * @brief  校验 RAM 暂存表完整性与单调性/斜率，通过后提交为当前生效表
+ * @return 1: 提交成功（或无待提交修改）; 0: 暂存表不完整或校验失败
+ */
+uint8_t Power_VoutCal_CommitStaging(void)
+{
+    if (s_vout_cal_staging_dirty == 0U)
+    {
+        return 1U;
+    }
+
+    if (s_vout_cal_staging_cnt > 0U)
+    {
+        uint16_t full_mask = (s_vout_cal_staging_cnt >= 16U)
+                             ? 0xFFFFU
+                             : (uint16_t)((1U << s_vout_cal_staging_cnt) - 1U);
+        if (s_vout_cal_staging_mask != full_mask)
+        {
+            /* 清理残缺暂存态并拒绝保存，避免半途断连后永久阻塞后续普通参数存 Flash */
+            s_vout_cal_staging_dirty = 0U;
+            s_vout_cal_staging_mask = 0U;
+            return 0U;
+        }
+    }
+
+    if (Power_VoutCal_ValidateTable(s_vout_cal_staging, s_vout_cal_staging_cnt) == 0U)
+    {
+        s_vout_cal_staging_dirty = 0U;
+        s_vout_cal_staging_mask = 0U;
+        return 0U;
+    }
+
+    s_vout_cal_active_cnt = s_vout_cal_staging_cnt;
+    if (s_vout_cal_active_cnt > 0U)
+    {
+        memcpy(s_vout_cal_active, s_vout_cal_staging,
+               (size_t)s_vout_cal_active_cnt * sizeof(PowerVoutCalPoint_t));
+    }
+    s_vout_cal_staging_dirty = 0U;
+    return 1U;
+}
+
+/**
+ * @brief  上电从 Flash 加载已校验的多点校准表至生效区
+ * @return 1: 加载成功; 0: 表格校验失败（保持未启用状态）
+ */
+uint8_t Power_VoutCal_LoadTable(const PowerVoutCalPoint_t *pts, uint8_t count)
+{
+    if (Power_VoutCal_ValidateTable(pts, count) == 0U)
+    {
+        return 0U;
+    }
+
+    s_vout_cal_active_cnt = count;
+    if (count > 0U)
+    {
+        memcpy(s_vout_cal_active, pts, (size_t)count * sizeof(PowerVoutCalPoint_t));
+    }
+    s_vout_cal_staging_cnt = count;
+    s_vout_cal_staging_mask = 0U;
+    s_vout_cal_staging_dirty = 0U;
+    return 1U;
+}
+
+/**
+ * @brief  清空当前生效表与暂存表，回退至标称理论公式
+ */
+void Power_VoutCal_Reset(void)
+{
+    s_vout_cal_active_cnt = 0U;
+    s_vout_cal_staging_cnt = 0U;
+    s_vout_cal_staging_mask = 0U;
+    s_vout_cal_staging_dirty = 0U;
+}
+
+/**
+ * @brief  获取当前生效多点校准表的点数（0 表示未启用）
+ */
+uint8_t Power_VoutCal_GetCount(void)
+{
+    return s_vout_cal_active_cnt;
+}
+
+/**
+ * @brief  读取当前生效多点校准表第 idx 项
+ * @return 1: 读取成功; 0: 索引越界或参数为空
+ */
+uint8_t Power_VoutCal_GetPoint(uint8_t idx, PowerVoutCalPoint_t *out)
+{
+    if (out == NULL || idx >= s_vout_cal_active_cnt)
+    {
+        return 0U;
+    }
+    *out = s_vout_cal_active[idx];
+    return 1U;
+}
+
+/**
+ * @brief  使用多点校准表将 ADC_CH_VOUT 滤波原始值换算为精确输出电压 (mV)
+ * @note   低于首点时在 (0, 0) ~ (adc0, v0) 间线性过渡确保空载归零；高于末点按末段斜率外推保障 OVP 精度
+ * @return 1: 使用多点表换算成功; 0: 未启用或未采集 ADC 原始值（调用方应回退标称分压公式）
+ */
+uint8_t Power_VoutCal_AdcRawToMv(uint16_t adc_raw, uint32_t *out_mv)
+{
+    if (out_mv == NULL || s_vout_cal_active_cnt < 2U || s_vout_cal_active[0].adc_raw == 0U)
+    {
+        return 0U;
+    }
+
+    if (adc_raw == 0U)
+    {
+        *out_mv = 0U;
+        return 1U;
+    }
+
+    uint8_t n = s_vout_cal_active_cnt;
+
+    /* 低于最低校准点：从原点 (0, 0) 线性插值到首点，保证待机/残压单调归零 */
+    if (adc_raw < s_vout_cal_active[0].adc_raw)
+    {
+        uint32_t a0 = s_vout_cal_active[0].adc_raw;
+        uint32_t v0 = s_vout_cal_active[0].vout_mv;
+        *out_mv = (uint32_t)(((uint64_t)adc_raw * (uint64_t)v0 + (a0 / 2U)) / a0);
+        return 1U;
+    }
+
+    uint8_t idx = (uint8_t)(n - 2U);
+    if (adc_raw <= s_vout_cal_active[n - 1U].adc_raw)
+    {
+        for (uint8_t i = 0U; i < (uint8_t)(n - 1U); i++)
+        {
+            if (adc_raw <= s_vout_cal_active[i + 1U].adc_raw)
+            {
+                idx = i;
+                break;
+            }
+        }
+    }
+
+    int64_t a0 = (int64_t)s_vout_cal_active[idx].adc_raw;
+    int64_t a1 = (int64_t)s_vout_cal_active[idx + 1U].adc_raw;
+    int64_t v0 = (int64_t)s_vout_cal_active[idx].vout_mv;
+    int64_t v1 = (int64_t)s_vout_cal_active[idx + 1U].vout_mv;
+
+    int64_t da_seg = a1 - a0;
+    int64_t dv_seg = v1 - v0;
+    int64_t da_req = (int64_t)adc_raw - a0;
+    int64_t num = da_req * dv_seg;
+    int64_t delta = (num >= 0) ? ((num + (da_seg / 2)) / da_seg)
+                               : ((num - (da_seg / 2)) / da_seg);
+    int64_t res = v0 + delta;
+    if (res < 0)
+    {
+        res = 0;
+    }
+    *out_mv = (uint32_t)res;
     return 1U;
 }

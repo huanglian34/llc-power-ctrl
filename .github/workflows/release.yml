@@ -1,0 +1,125 @@
+name: Build & Release App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build Android arm64 APK
+        working-directory: llc_power_app
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+          TAG="${GITHUB_REF_NAME:-dev}"
+          cp build/app/outputs/flutter-apk/app-release.apk "llc_power_app-${TAG}-arm64.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: llc_power_app/llc_power_app-*-arm64.apk
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build Windows Release ZIP
+        working-directory: llc_power_app
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter build windows --release
+          $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "llc_power_app-$tag-windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: llc_power_app/llc_power_app-*-windows-x64.zip
+
+  publish-release:
+    needs: [build-android, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate latest.json manifest (rate-limit-free updater metadata)
+        shell: bash
+        run: |
+          python3 - << 'EOF'
+          import json, os, glob, subprocess, datetime
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+
+          # Collect commit messages since previous tag as changelog
+          try:
+              prev_tag = subprocess.check_output(
+                  ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+                  stderr=subprocess.DEVNULL,
+              ).decode().strip()
+              log_range = f"{prev_tag}..{tag}"
+          except Exception:
+              log_range = tag
+          try:
+              body = subprocess.check_output(
+                  ["git", "log", log_range, "--pretty=format:- %s", "-n", "20"]
+              ).decode().strip()
+          except Exception:
+              body = ""
+          if not body:
+              body = f"Release {tag}"
+
+          assets = []
+          for path in sorted(glob.glob("release-assets/*")):
+              if os.path.isfile(path):
+                  name = os.path.basename(path)
+                  assets.append({
+                      "name": name,
+                      "size": os.path.getsize(path),
+                      "download_url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+                  })
+
+          manifest = {
+              "tag_name": tag,
+              "name": tag,
+              "body": body,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "assets": assets,
+          }
+          with open("release-assets/latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          EOF
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.apk
+            release-assets/*.zip
+            release-assets/latest.json

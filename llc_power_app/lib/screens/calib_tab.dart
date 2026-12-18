@@ -1,10 +1,12 @@
-import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/protocol.dart';
-import '../services/power_controller.dart';
+import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
+import '../widgets/motion_widgets.dart';
 import '../widgets/sweep_test_panel.dart';
+import '../widgets/vout_lut_calib_panel.dart';
 
 class _ChannelDraft {
   final TextEditingController setLow = TextEditingController(text: '0.2500');
@@ -69,17 +71,17 @@ class _TwoPointCalc {
   });
 }
 
-class CalibTab extends StatefulWidget {
+class CalibTab extends ConsumerStatefulWidget {
   final bool isActive;
 
   const CalibTab({super.key, this.isActive = true});
 
   @override
-  State<CalibTab> createState() => _CalibTabState();
+  ConsumerState<CalibTab> createState() => _CalibTabState();
 }
 
-class _CalibTabState extends State<CalibTab> {
-  String _subTab = 'calib'; // calib | sweep
+class _CalibTabState extends ConsumerState<CalibTab> {
+  String _subTab = 'vout_lut'; // vout_lut | calib | sweep
   String _ch = 'cv'; // cv | cc
   final Map<String, _ChannelDraft> _drafts = {
     'cv': _ChannelDraft(),
@@ -101,8 +103,7 @@ class _CalibTabState extends State<CalibTab> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final ctrl = context.read<PowerController>();
-      if (ctrl.status.connected) {
+      if (ref.read(connectionProvider).status.connected) {
         _refreshAllParams(silent: true);
       }
     });
@@ -166,20 +167,20 @@ class _CalibTabState extends State<CalibTab> {
   }
 
   Future<void> _refreshAllParams({bool silent = false}) async {
-    final ctrl = context.read<PowerController>();
-    if (!ctrl.status.connected) return;
+    if (!ref.read(connectionProvider).status.connected) return;
+    final session = ref.read(powerSessionProvider);
     setState(() => _busy = true);
     try {
-      await ctrl.paramGet(kParamVddaMv);
+      await session.paramGet(kParamVddaMv);
       await Future.delayed(const Duration(milliseconds: 45));
       for (final row in _kCalibRows) {
-        await ctrl.paramGet(row.id);
+        await session.paramGet(row.id);
         await Future.delayed(const Duration(milliseconds: 45));
       }
-      await ctrl.sysAction(kSysActGetInfo);
+      await session.sysAction(kSysActGetInfo);
       await Future.delayed(const Duration(milliseconds: 80));
       if (mounted) {
-        final pv = ctrl.paramValues;
+        final pv = ref.read(paramsProvider);
         _isenseCtrl.text = '${pv[kParamIsenseMvPerA] ?? 100}';
         for (final row in _kCalibRows) {
           _manualCtrls[row.id]!.text = '${pv[row.id] ?? row.def}';
@@ -197,12 +198,11 @@ class _CalibTabState extends State<CalibTab> {
   }
 
   Future<void> _outputRawPoint(String which) async {
-    final ctrl = context.read<PowerController>();
-    if (!ctrl.status.connected) {
+    if (!ref.read(connectionProvider).status.connected) {
       showAppToast(context, '请先连接设备', isError: true);
       return;
     }
-    if (!ctrl.telemetry.isStandby) {
+    if (!ref.read(telemetryProvider).raw.isStandby) {
       showAppToast(context, '请先点击「关闭输出 OFF」进入待机态再校准', isError: true);
       return;
     }
@@ -214,17 +214,18 @@ class _CalibTabState extends State<CalibTab> {
     }
     final gainId = _ch == 'cv' ? kParamDacCvGain : kParamDacCcGain;
     final offId = _ch == 'cv' ? kParamDacCvOffset : kParamDacCcOffset;
+    final session = ref.read(powerSessionProvider);
 
     setState(() => _busy = true);
     try {
       if (!_cur.rawResetDone) {
-        await ctrl.paramSet(gainId, 10000);
-        await ctrl.paramSet(offId, 0);
+        await session.paramSet(gainId, 10000);
+        await session.paramSet(offId, 0);
       }
       if (_ch == 'cv') {
-        await ctrl.setDac(cv: v);
+        await session.setDac(cv: v);
       } else {
-        await ctrl.setDac(cc: v);
+        await session.setDac(cc: v);
       }
       setState(() {
         _cur.rawResetDone = true;
@@ -245,12 +246,11 @@ class _CalibTabState extends State<CalibTab> {
   }
 
   Future<void> _applyDacCalib({required bool saveToFlash}) async {
-    final ctrl = context.read<PowerController>();
-    if (!ctrl.status.connected) {
+    if (!ref.read(connectionProvider).status.connected) {
       showAppToast(context, '请先连接设备', isError: true);
       return;
     }
-    if (saveToFlash && !ctrl.telemetry.isStandby) {
+    if (saveToFlash && !ref.read(telemetryProvider).raw.isStandby) {
       showAppToast(context, '写入 Flash 必须在 STANDBY 待机态执行', isError: true);
       return;
     }
@@ -263,16 +263,17 @@ class _CalibTabState extends State<CalibTab> {
 
     final gainId = _ch == 'cv' ? kParamDacCvGain : kParamDacCcGain;
     final offId = _ch == 'cv' ? kParamDacCvOffset : kParamDacCcOffset;
+    final session = ref.read(powerSessionProvider);
     setState(() => _busy = true);
     try {
-      await ctrl.paramSet(gainId, calc.gainX10000);
-      await ctrl.paramSet(offId, calc.offset01Mv);
+      await session.paramSet(gainId, calc.gainX10000);
+      await session.paramSet(offId, calc.offset01Mv);
       if (saveToFlash) {
-        await ctrl.sysAction(kSysActSaveCalib);
+        await session.sysAction(kSysActSaveCalib);
       }
-      await ctrl.paramGet(gainId);
+      await session.paramGet(gainId);
       await Future.delayed(const Duration(milliseconds: 55));
-      await ctrl.paramGet(offId);
+      await session.paramGet(offId);
       setState(() => _cur.rawResetDone = false);
       if (mounted) {
         showAppToast(
@@ -293,11 +294,11 @@ class _CalibTabState extends State<CalibTab> {
   }
 
   Future<void> _outputVerifyPoint(double v) async {
-    final ctrl = context.read<PowerController>();
-    if (!ctrl.status.connected) {
+    if (!ref.read(connectionProvider).status.connected) {
       showAppToast(context, '请先连接设备', isError: true);
       return;
     }
+    final session = ref.read(powerSessionProvider);
     final clamped = double.parse(v.clamp(0.0, 2.5).toStringAsFixed(4));
     setState(() {
       _verifyNum = clamped;
@@ -306,9 +307,9 @@ class _CalibTabState extends State<CalibTab> {
     });
     try {
       if (_ch == 'cv') {
-        await ctrl.setDac(cv: clamped);
+        await session.setDac(cv: clamped);
       } else {
-        await ctrl.setDac(cc: clamped);
+        await session.setDac(cc: clamped);
       }
       setState(() {
         _verifyTarget = clamped;
@@ -330,8 +331,7 @@ class _CalibTabState extends State<CalibTab> {
 
   Future<void> _applySingleParam(
       int id, String raw, int min, int max, String label) async {
-    final ctrl = context.read<PowerController>();
-    if (!ctrl.status.connected) {
+    if (!ref.read(connectionProvider).status.connected) {
       showAppToast(context, '请先连接设备', isError: true);
       return;
     }
@@ -340,10 +340,11 @@ class _CalibTabState extends State<CalibTab> {
       showAppToast(context, '$label 需在 $min ~ $max 之间', isError: true);
       return;
     }
+    final session = ref.read(powerSessionProvider);
     setState(() => _busy = true);
     try {
-      await ctrl.paramSet(id, v);
-      await ctrl.paramGet(id);
+      await session.paramSet(id, v);
+      await session.paramGet(id);
       if (mounted) {
         showAppToast(context, '已写入 $label = $v（如需掉电保存请点「全部存 Flash」）');
       }
@@ -359,14 +360,22 @@ class _CalibTabState extends State<CalibTab> {
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = widget.isActive
-        ? context.watch<PowerController>()
-        : context.read<PowerController>();
+    final telState = widget.isActive
+        ? ref.watch(telemetryProvider)
+        : ref.read(telemetryProvider);
+    final connected = widget.isActive
+        ? ref.watch(connectionProvider.select((c) => c.status.connected))
+        : ref.read(connectionProvider).status.connected;
+    final info = widget.isActive
+        ? ref.watch(deviceInfoProvider)
+        : ref.read(deviceInfoProvider);
+    final pv = widget.isActive
+        ? ref.watch(paramsProvider)
+        : ref.read(paramsProvider);
+    final session = ref.read(powerSessionProvider);
     final cs = Theme.of(context).colorScheme;
-    final tel = ctrl.telemetry;
-    final adc = ctrl.adcRaw;
-    final info = ctrl.deviceInfo;
-    final pv = ctrl.paramValues;
+    final tel = telState.raw;
+    final adc = telState.adcRaw;
     final isStandby = tel.isStandby;
 
     final vddaMv = pv[kParamVddaMv] ?? 3300;
@@ -404,12 +413,16 @@ class _CalibTabState extends State<CalibTab> {
                         visualDensity: VisualDensity.compact),
                     segments: const [
                       ButtonSegment(
+                          value: 'vout_lut',
+                          label:
+                              Text('输出多点校准', style: TextStyle(fontSize: 12))),
+                      ButtonSegment(
                           value: 'calib',
-                          label: Text('两点校准', style: TextStyle(fontSize: 12))),
+                          label: Text('DAC两点', style: TextStyle(fontSize: 12))),
                       ButtonSegment(
                           value: 'sweep',
                           label:
-                              Text('自动扫点测试', style: TextStyle(fontSize: 12))),
+                              Text('自动扫点', style: TextStyle(fontSize: 12))),
                     ],
                     selected: {_subTab},
                     onSelectionChanged: (s) =>
@@ -441,7 +454,7 @@ class _CalibTabState extends State<CalibTab> {
                     FilledButton.icon(
                       onPressed: () async {
                         try {
-                          await ctrl.setPower(false);
+                          await session.setPower(false);
                         } catch (e) {
                           if (context.mounted) {
                             showAppToast(context, '$e', isError: true);
@@ -482,7 +495,7 @@ class _CalibTabState extends State<CalibTab> {
                     ),
                   ),
                   FilledButton.tonalIcon(
-                    onPressed: (_busy || !ctrl.status.connected)
+                    onPressed: (_busy || !connected)
                         ? null
                         : () => _refreshAllParams(),
                     style: FilledButton.styleFrom(
@@ -493,12 +506,12 @@ class _CalibTabState extends State<CalibTab> {
                   ),
                   const SizedBox(width: 6),
                   OutlinedButton.icon(
-                    onPressed: (_busy || !ctrl.status.connected || !isStandby)
+                    onPressed: (_busy || !connected || !isStandby)
                         ? null
                         : () async {
                             setState(() => _busy = true);
                             try {
-                              await ctrl.sysAction(kSysActResetCalib);
+                              await session.sysAction(kSysActResetCalib);
                               _drafts['cv']!.reset();
                               _drafts['cc']!.reset();
                               await _refreshAllParams(silent: true);
@@ -522,12 +535,12 @@ class _CalibTabState extends State<CalibTab> {
                   ),
                   const SizedBox(width: 6),
                   FilledButton.icon(
-                    onPressed: (_busy || !ctrl.status.connected || !isStandby)
+                    onPressed: (_busy || !connected || !isStandby)
                         ? null
                         : () async {
                             setState(() => _busy = true);
                             try {
-                              await ctrl.sysAction(kSysActSaveCalib);
+                              await session.sysAction(kSysActSaveCalib);
                               if (context.mounted) {
                                 showAppToast(
                                     context, '全部 DAC/ADC 校准参数已保存到 Flash');
@@ -561,13 +574,17 @@ class _CalibTabState extends State<CalibTab> {
                               visualDensity: VisualDensity.compact),
                           segments: const [
                             ButtonSegment(
+                                value: 'vout_lut',
+                                label: Text('多点校准',
+                                    style: TextStyle(fontSize: 11))),
+                            ButtonSegment(
                                 value: 'calib',
-                                label: Text('两点校准',
-                                    style: TextStyle(fontSize: 12))),
+                                label: Text('DAC两点',
+                                    style: TextStyle(fontSize: 11))),
                             ButtonSegment(
                                 value: 'sweep',
-                                label: Text('自动扫点测试',
-                                    style: TextStyle(fontSize: 12))),
+                                label: Text('自动扫点',
+                                    style: TextStyle(fontSize: 11))),
                           ],
                           selected: {_subTab},
                           onSelectionChanged: (s) =>
@@ -602,7 +619,7 @@ class _CalibTabState extends State<CalibTab> {
                     FilledButton.icon(
                       onPressed: () async {
                         try {
-                          await ctrl.setPower(false);
+                          await session.setPower(false);
                         } catch (e) {
                           if (context.mounted) {
                             showAppToast(context, '$e', isError: true);
@@ -645,7 +662,7 @@ class _CalibTabState extends State<CalibTab> {
                     children: [
                       Expanded(
                         child: FilledButton.tonalIcon(
-                          onPressed: (_busy || !ctrl.status.connected)
+                          onPressed: (_busy || !connected)
                               ? null
                               : () => _refreshAllParams(),
                           style: FilledButton.styleFrom(
@@ -661,12 +678,12 @@ class _CalibTabState extends State<CalibTab> {
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed:
-                              (_busy || !ctrl.status.connected || !isStandby)
+                              (_busy || !connected || !isStandby)
                                   ? null
                                   : () async {
                                       setState(() => _busy = true);
                                       try {
-                                        await ctrl.sysAction(kSysActResetCalib);
+                                        await session.sysAction(kSysActResetCalib);
                                         _drafts['cv']!.reset();
                                         _drafts['cc']!.reset();
                                         await _refreshAllParams(silent: true);
@@ -698,12 +715,12 @@ class _CalibTabState extends State<CalibTab> {
                       Expanded(
                         child: FilledButton.icon(
                           onPressed:
-                              (_busy || !ctrl.status.connected || !isStandby)
+                              (_busy || !connected || !isStandby)
                                   ? null
                                   : () async {
                                       setState(() => _busy = true);
                                       try {
-                                        await ctrl.sysAction(kSysActSaveCalib);
+                                        await session.sysAction(kSysActSaveCalib);
                                         if (context.mounted) {
                                           showAppToast(context,
                                               '全部 DAC/ADC 校准参数已保存到 Flash');
@@ -786,7 +803,7 @@ class _CalibTabState extends State<CalibTab> {
                     setCtrl: _cur.setLow,
                     measCtrl: _cur.measLow,
                     curAdcMv: curAdcMv,
-                    connected: ctrl.status.connected,
+                    connected: connected,
                     isStandby: isStandby,
                     cs: cs,
                   ),
@@ -797,7 +814,7 @@ class _CalibTabState extends State<CalibTab> {
                     setCtrl: _cur.setHigh,
                     measCtrl: _cur.measHigh,
                     curAdcMv: curAdcMv,
-                    connected: ctrl.status.connected,
+                    connected: connected,
                     isStandby: isStandby,
                     cs: cs,
                   ),
@@ -841,7 +858,7 @@ class _CalibTabState extends State<CalibTab> {
                             Expanded(
                               child: OutlinedButton(
                                 onPressed: (_busy ||
-                                        !ctrl.status.connected ||
+                                        !connected ||
                                         calc == null ||
                                         !calc.valid)
                                     ? null
@@ -854,7 +871,7 @@ class _CalibTabState extends State<CalibTab> {
                             Expanded(
                               child: FilledButton.icon(
                                 onPressed: (_busy ||
-                                        !ctrl.status.connected ||
+                                        !connected ||
                                         !isStandby ||
                                         calc == null ||
                                         !calc.valid)
@@ -895,7 +912,7 @@ class _CalibTabState extends State<CalibTab> {
                               selected: _verifyTarget != null &&
                                   (_verifyTarget! - v).abs() < 0.0005,
                               visualDensity: VisualDensity.compact,
-                              onSelected: (_busy || !ctrl.status.connected)
+                              onSelected: (_busy || !connected)
                                   ? null
                                   : (_) => _outputVerifyPoint(v),
                             ))
@@ -913,7 +930,7 @@ class _CalibTabState extends State<CalibTab> {
                       });
                     },
                     onChangeEnd: (v) {
-                      if (ctrl.status.connected) _outputVerifyPoint(v);
+                      if (connected) _outputVerifyPoint(v);
                     },
                   ),
                   Row(
@@ -958,7 +975,7 @@ class _CalibTabState extends State<CalibTab> {
                       ),
                       const SizedBox(width: 6),
                       FilledButton(
-                        onPressed: (_busy || !ctrl.status.connected)
+                        onPressed: (_busy || !connected)
                             ? null
                             : () {
                                 final v = double.tryParse(_verifyCtrl.text);
@@ -1135,7 +1152,7 @@ class _CalibTabState extends State<CalibTab> {
                             ),
                             const SizedBox(width: 8),
                             FilledButton(
-                              onPressed: (_busy || !ctrl.status.connected)
+                              onPressed: (_busy || !connected)
                                   ? null
                                   : () => _applySingleParam(
                                       kParamIsenseMvPerA,
@@ -1178,15 +1195,15 @@ class _CalibTabState extends State<CalibTab> {
                           ),
                         ),
                         FilledButton.tonal(
-                          onPressed: (_busy || !ctrl.status.connected)
+                          onPressed: (_busy || !connected)
                               ? null
                               : () async {
                                   setState(() => _busy = true);
                                   try {
-                                    await ctrl.sysAction(kSysActCalZero);
+                                    await session.sysAction(kSysActCalZero);
                                     await Future.delayed(
                                         const Duration(milliseconds: 60));
-                                    await ctrl.sysAction(kSysActGetInfo);
+                                    await session.sysAction(kSysActGetInfo);
                                     if (context.mounted) {
                                       showAppToast(context, '空载电流校零完成');
                                     }
@@ -1264,7 +1281,7 @@ class _CalibTabState extends State<CalibTab> {
                           ),
                           const SizedBox(width: 6),
                           FilledButton.tonal(
-                            onPressed: (_busy || !ctrl.status.connected)
+                            onPressed: (_busy || !connected)
                                 ? null
                                 : () => _applySingleParam(
                                       row.id,
@@ -1298,34 +1315,45 @@ class _CalibTabState extends State<CalibTab> {
             topBar,
             const SizedBox(height: 12),
             Expanded(
-              child: _subTab == 'sweep'
-                  ? const SweepTestPanel(isDesktop: true)
-                  : Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          flex: 7,
-                          child: ListView(
-                            children: [
-                              twoPointCard,
-                              const SizedBox(height: 12),
-                              verifyCard,
-                            ],
+              child: SmoothSwitchTransition(
+                child: _subTab == 'vout_lut'
+                    ? const VoutLutCalibPanel(
+                        key: ValueKey('calib_vout_lut_desktop'),
+                        isDesktop: true,
+                      )
+                    : _subTab == 'sweep'
+                        ? const SweepTestPanel(
+                            key: ValueKey('calib_sweep_desktop'),
+                            isDesktop: true,
+                          )
+                        : Row(
+                        key: const ValueKey('calib_twopoint_desktop'),
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            flex: 7,
+                            child: ListView(
+                              children: [
+                                twoPointCard,
+                                const SizedBox(height: 12),
+                                verifyCard,
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          flex: 5,
-                          child: ListView(
-                            children: [
-                              adcCalibCard,
-                              const SizedBox(height: 12),
-                              paramTableCard,
-                            ],
+                          const SizedBox(width: 12),
+                          Expanded(
+                            flex: 5,
+                            child: ListView(
+                              children: [
+                                adcCalibCard,
+                                const SizedBox(height: 12),
+                                paramTableCard,
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
+              ),
             ),
           ],
         ),
@@ -1337,17 +1365,31 @@ class _CalibTabState extends State<CalibTab> {
       children: [
         topBar,
         const SizedBox(height: 12),
-        if (_subTab == 'sweep')
-          const SweepTestPanel(isDesktop: false)
-        else ...[
-          twoPointCard,
-          const SizedBox(height: 12),
-          verifyCard,
-          const SizedBox(height: 12),
-          adcCalibCard,
-          const SizedBox(height: 12),
-          paramTableCard,
-        ],
+        SmoothSwitchTransition(
+          child: _subTab == 'vout_lut'
+              ? const VoutLutCalibPanel(
+                  key: ValueKey('calib_vout_lut_mobile'),
+                  isDesktop: false,
+                )
+              : _subTab == 'sweep'
+                  ? const SweepTestPanel(
+                      key: ValueKey('calib_sweep_mobile'),
+                      isDesktop: false,
+                    )
+                  : Column(
+                  key: const ValueKey('calib_twopoint_mobile'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    twoPointCard,
+                    const SizedBox(height: 12),
+                    verifyCard,
+                    const SizedBox(height: 12),
+                    adcCalibCard,
+                    const SizedBox(height: 12),
+                    paramTableCard,
+                  ],
+                ),
+        ),
       ],
     );
   }

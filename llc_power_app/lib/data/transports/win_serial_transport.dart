@@ -6,7 +6,8 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
-import '../models/power_models.dart';
+import '../../models/power_models.dart';
+import 'power_transport.dart';
 
 // ======================== Win32 FFI Structs ========================
 
@@ -136,12 +137,13 @@ const int _purgeTxClear = 0x0004;
 
 // ======================== Public Transport Class ========================
 
-class WinSerialTransport {
+class WinSerialTransport implements PowerTransport {
   Isolate? _isolate;
   ReceivePort? _rxPort;
   SendPort? _txPort;
   bool _isOpen = false;
 
+  @override
   bool get isOpen => _isOpen;
 
   /// Lists available Windows COM ports via registry query.
@@ -241,13 +243,15 @@ class WinSerialTransport {
     }
   }
 
-  void write(List<int> data) {
+  @override
+  Future<void> write(List<int> data) async {
     if (!_isOpen || _txPort == null) {
       throw Exception('串口未打开');
     }
     _txPort!.send({'cmd': 'tx', 'data': Uint8List.fromList(data)});
   }
 
+  @override
   Future<void> close() async {
     _isOpen = false;
     final tx = _txPort;

@@ -40,6 +40,44 @@ static void update_dma_pattern(uint8_t ch, uint16_t base, uint8_t frac)
     }
 }
 
+/* 将已限幅的最终硬件电压 (0.1mV) 换算为 CCR 抖动表并刷新 DMA */
+static void pwm_dac_apply_output(uint8_t ch, uint16_t target_01mv, uint16_t v_out_01mv)
+{
+    /* 将输出电压折算为 0.1 计数子步进，拆分为整数基础 CCR 与 0~9 抖动小数部分 */
+    uint32_t total_sub = ((uint32_t)v_out_01mv * PWM_DAC_PERIOD * PWM_DAC_DITHER_SCALE
+                          + PWM_DAC_VREF_01MV / 2U) / PWM_DAC_VREF_01MV;
+    uint16_t base = (uint16_t)(total_sub / PWM_DAC_DITHER_SCALE);
+    uint8_t  frac = (uint8_t)(total_sub % PWM_DAC_DITHER_SCALE);
+
+    if (base >= PWM_DAC_PERIOD)
+    {
+        base = PWM_DAC_PERIOD;
+        frac = 0U;
+    }
+
+    uint16_t prev_base = s_ch[ch].base_ccr;
+    s_ch[ch].target_01mv = target_01mv;
+    s_ch[ch].base_ccr = base;
+    s_ch[ch].frac = frac;
+
+    update_dma_pattern(ch, base, frac);
+
+    /* 满量程 CCR == 2500 (> ARR 2499) 时比较事件不会触发；
+     * 进出 100% 占空比时直接写一次预装载 CCRx，下一 UEV 立即生效并无缝恢复 DMA 触发
+     */
+    if (prev_base >= PWM_DAC_PERIOD || base >= PWM_DAC_PERIOD)
+    {
+        if (ch == PWM_DAC_CH_CV)
+        {
+            TIM1->CCR1 = s_dma_buf[PWM_DAC_CH_CV][0];
+        }
+        else
+        {
+            TIM1->CCR2 = s_dma_buf[PWM_DAC_CH_CC][0];
+        }
+    }
+}
+
 /**
  * @brief  设置指定通道 DAC 目标电压（单位 0.1 mV），自动叠加线性校准并刷新 10 周期抖动表
  * @param  ch     通道号 (PWM_DAC_CH_CV / PWM_DAC_CH_CC)
@@ -69,39 +107,27 @@ void PWM_DAC_SetVoltage01Mv(uint8_t ch, uint16_t v_01mv)
         v_comp = (int32_t)PWM_DAC_VREF_01MV;
     }
 
-    /* 将补偿后电压折算为 0.1 计数子步进，拆分为整数基础 CCR 与 0~9 抖动小数部分 */
-    uint32_t total_sub = ((uint32_t)v_comp * PWM_DAC_PERIOD * PWM_DAC_DITHER_SCALE
-                          + PWM_DAC_VREF_01MV / 2U) / PWM_DAC_VREF_01MV;
-    uint16_t base = (uint16_t)(total_sub / PWM_DAC_DITHER_SCALE);
-    uint8_t  frac = (uint8_t)(total_sub % PWM_DAC_DITHER_SCALE);
+    pwm_dac_apply_output(ch, v_01mv, (uint16_t)v_comp);
+}
 
-    if (base >= PWM_DAC_PERIOD)
+/**
+ * @brief  直接设置指定通道原始 DAC 电压（绕过 gain/offset 线性补偿，供多点分段校准表使用）
+ * @param  ch     通道号 (PWM_DAC_CH_CV / PWM_DAC_CH_CC)
+ * @param  v_01mv 原始电压，单位 0.1 mV (0 ~ 25000)
+ */
+void PWM_DAC_SetRawVoltage01Mv(uint8_t ch, uint16_t v_01mv)
+{
+    if (ch >= PWM_DAC_CH_COUNT)
     {
-        base = PWM_DAC_PERIOD;
-        frac = 0U;
+        return;
     }
 
-    uint16_t prev_base = s_ch[ch].base_ccr;
-    s_ch[ch].target_01mv = v_01mv;
-    s_ch[ch].base_ccr = base;
-    s_ch[ch].frac = frac;
-
-    update_dma_pattern(ch, base, frac);
-
-    /* 满量程 CCR == 2500 (> ARR 2499) 时比较事件不会触发；
-     * 进出 100% 占空比时直接写一次预装载 CCRx，下一 UEV 立即生效并无缝恢复 DMA 触发
-     */
-    if (prev_base >= PWM_DAC_PERIOD || base >= PWM_DAC_PERIOD)
+    if (v_01mv > PWM_DAC_VREF_01MV)
     {
-        if (ch == PWM_DAC_CH_CV)
-        {
-            TIM1->CCR1 = s_dma_buf[PWM_DAC_CH_CV][0];
-        }
-        else
-        {
-            TIM1->CCR2 = s_dma_buf[PWM_DAC_CH_CC][0];
-        }
+        v_01mv = PWM_DAC_VREF_01MV;
     }
+
+    pwm_dac_apply_output(ch, v_01mv, v_01mv);
 }
 
 /**

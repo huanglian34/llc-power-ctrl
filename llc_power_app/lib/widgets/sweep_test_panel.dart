@@ -1,25 +1,24 @@
 import 'dart:math' as math;
 
 import 'package:fl_chart/fl_chart.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/protocol.dart';
-import '../models/power_models.dart';
-import '../services/power_controller.dart';
+import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
 
-class SweepTestPanel extends StatefulWidget {
+class SweepTestPanel extends ConsumerStatefulWidget {
   final bool isDesktop;
 
   const SweepTestPanel({super.key, this.isDesktop = false});
 
   @override
-  State<SweepTestPanel> createState() => _SweepTestPanelState();
+  ConsumerState<SweepTestPanel> createState() => _SweepTestPanelState();
 }
 
-class _SweepTestPanelState extends State<SweepTestPanel> {
+class _SweepTestPanelState extends ConsumerState<SweepTestPanel> {
   String _channel = 'cv'; // cv | cc | both
   final _startCtrl = TextEditingController(text: '0.10');
   final _stopCtrl = TextEditingController(text: '2.40');
@@ -50,12 +49,12 @@ class _SweepTestPanelState extends State<SweepTestPanel> {
     return _channel == 'both' ? perCh * 2 : perCh;
   }
 
-  Future<void> _handleStart(PowerController ctrl) async {
-    if (!ctrl.status.connected) {
+  Future<void> _handleStart() async {
+    if (!ref.read(connectionProvider).status.connected) {
       showAppToast(context, '请先连接设备', isError: true);
       return;
     }
-    if (!ctrl.telemetry.isStandby) {
+    if (!ref.read(telemetryProvider).raw.isStandby) {
       showAppToast(context, '请先关闭主输出进入 STANDBY 待机态', isError: true);
       return;
     }
@@ -75,15 +74,15 @@ class _SweepTestPanelState extends State<SweepTestPanel> {
       return;
     }
     try {
-      await ctrl.startSweep(SweepConfig(
-        channel: _channel,
-        startV: s,
-        stopV: e,
-        stepV: st,
-        settleMs: sm,
-        samplesPerPoint: sp,
-        thresholdMv: th,
-      ));
+      await ref.read(sweepProvider.notifier).startSweep(SweepConfig(
+            channel: _channel,
+            startV: s,
+            stopV: e,
+            stepV: st,
+            settleMs: sm,
+            samplesPerPoint: sp,
+            thresholdMv: th,
+          ));
     } catch (err) {
       if (mounted) {
         showAppToast(context, err.toString().replaceFirst('Exception: ', ''),
@@ -94,14 +93,19 @@ class _SweepTestPanelState extends State<SweepTestPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = context.watch<PowerController>();
+    final sweep = ref.watch(sweepProvider);
+    final connected = ref.watch(
+      connectionProvider.select((c) => c.status.connected),
+    );
+    final isStandby = ref.watch(
+      telemetryProvider.select((t) => t.raw.isStandby),
+    );
+    final paramValues = ref.watch(paramsProvider);
     final cs = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final sweep = ctrl.sweepState;
     final running = sweep.running;
     final results = sweep.results;
     final summary = sweep.summary;
-    final isStandby = ctrl.telemetry.isStandby;
 
     final pct = sweep.total > 0
         ? (sweep.progress / sweep.total).clamp(0.0, 1.0)
@@ -113,14 +117,14 @@ class _SweepTestPanelState extends State<SweepTestPanel> {
     final cvRec = fitSweepRecommendation(
       points: cvPts,
       channel: 'cv',
-      curGain: ctrl.paramValues[kParamDacCvGain] ?? 10000,
-      curOffset: ctrl.paramValues[kParamDacCvOffset] ?? 0,
+      curGain: paramValues[kParamDacCvGain] ?? 10000,
+      curOffset: paramValues[kParamDacCvOffset] ?? 0,
     );
     final ccRec = fitSweepRecommendation(
       points: ccPts,
       channel: 'cc',
-      curGain: ctrl.paramValues[kParamDacCcGain] ?? 10000,
-      curOffset: ctrl.paramValues[kParamDacCcOffset] ?? 0,
+      curGain: paramValues[kParamDacCcGain] ?? 10000,
+      curOffset: paramValues[kParamDacCcOffset] ?? 0,
     );
     if (cvRec != null) recommendations.add(cvRec);
     if (ccRec != null) recommendations.add(ccRec);
@@ -219,15 +223,15 @@ class _SweepTestPanelState extends State<SweepTestPanel> {
                     Expanded(
                       child: !running
                           ? FilledButton.icon(
-                              onPressed: (!ctrl.status.connected || !isStandby)
+                              onPressed: (!connected || !isStandby)
                                   ? null
-                                  : () => _handleStart(ctrl),
+                                  : _handleStart,
                               icon: const Icon(Icons.play_arrow, size: 18),
                               label: const Text('开始自动扫点测试'),
                             )
                           : FilledButton.icon(
                               onPressed: () {
-                                ctrl.stopSweep();
+                                ref.read(sweepProvider.notifier).stopSweep();
                                 showAppToast(context, '已发送中止测试指令');
                               },
                               style: FilledButton.styleFrom(
@@ -245,8 +249,15 @@ class _SweepTestPanelState extends State<SweepTestPanel> {
                           ? null
                           : () async {
                               try {
-                                final path = await ctrl.shareCsv(
-                                    'dac_adc_sweep.csv', ctrl.exportSweepCsv());
+                                final csv = ref
+                                    .read(sweepProvider.notifier)
+                                    .exportSweepCsv();
+                                final path = await ref
+                                    .read(csvExportServiceProvider)
+                                    .shareCsv('dac_adc_sweep.csv', csv);
+                                ref
+                                    .read(logsProvider.notifier)
+                                    .addLog('CSV 已导出: $path', LogLevel.ok);
                                 if (context.mounted) {
                                   showAppToast(context, '已导出 CSV: $path');
                                 }

@@ -325,6 +325,20 @@ static void send_adc_raw(CommPort_t port)
     send_frame(port, CMD_RESP_ADC_RAW, p, (uint8_t)(ADC_CH_COUNT * 2U));
 }
 
+/**
+ * @brief  发送 VOUT 多点分段校准表项应答帧 (0x86，10 字节载荷：含 ADC_CH_VOUT 原始值)
+ */
+static void send_cal_point(CommPort_t port, uint8_t idx, uint8_t count, uint32_t vout_mv, uint16_t dac_01mv, uint16_t adc_raw)
+{
+    uint8_t p[10];
+    p[0] = idx;
+    p[1] = count;
+    wr_i32_le(&p[2], (int32_t)vout_mv);
+    wr_u16_le(&p[6], dac_01mv);
+    wr_u16_le(&p[8], adc_raw);
+    send_frame(port, CMD_RESP_CAL_PT, p, 10U);
+}
+
 /* ======================== 下行命令分发 ======================== */
 
 /**
@@ -522,6 +536,55 @@ static void handle_frame(CommPort_t port, uint8_t cmd, const uint8_t *p, uint8_t
                     default:                    ok = 0U; break;
                 }
                 send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_BAD_PARAM);
+            }
+            break;
+
+        case CMD_CAL_PT_SET:
+            if (len != 8U && len != 10U)
+            {
+                send_ack(port, cmd, PROTO_ERR_BAD_PARAM);
+                return;
+            }
+            {
+                uint8_t  idx = p[0];
+                uint8_t  cnt = p[1];
+                uint32_t vout_mv = (uint32_t)rd_i32_le(&p[2]);
+                uint16_t dac_01mv = rd_u16_le(&p[6]);
+                uint16_t adc_raw = (len == 10U) ? rd_u16_le(&p[8]) : 0U;
+                uint8_t  ok = Power_VoutCal_StagePoint(idx, cnt, vout_mv, dac_01mv, adc_raw);
+                send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_BAD_PARAM);
+            }
+            break;
+
+        case CMD_CAL_PT_GET:
+            if (len != 1U)
+            {
+                send_ack(port, cmd, PROTO_ERR_BAD_PARAM);
+                return;
+            }
+            {
+                uint8_t idx = p[0];
+                uint8_t cnt = Power_VoutCal_GetCount();
+                if (cnt == 0U)
+                {
+                    send_cal_point(port, 0U, 0U, 0U, 0U, 0U);
+                }
+                else if (idx < cnt)
+                {
+                    PowerVoutCalPoint_t pt;
+                    if (Power_VoutCal_GetPoint(idx, &pt) != 0U)
+                    {
+                        send_cal_point(port, idx, cnt, pt.vout_mv, pt.dac_01mv, pt.adc_raw);
+                    }
+                    else
+                    {
+                        send_ack(port, cmd, PROTO_ERR_BAD_PARAM);
+                    }
+                }
+                else
+                {
+                    send_ack(port, cmd, PROTO_ERR_BAD_PARAM);
+                }
             }
             break;
 

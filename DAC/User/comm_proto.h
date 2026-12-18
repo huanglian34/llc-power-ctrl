@@ -27,6 +27,8 @@ extern "C" {
 #define CMD_SET_STREAM          0x07U
 #define CMD_PARAM_GET           0x08U
 #define CMD_PARAM_SET           0x09U
+#define CMD_CAL_PT_SET          0x0AU   /* 写入 VOUT 多点校准表暂存项: [idx(1), count(1), vout_mv(4), dac_01mv(2), adc_raw(2)] */
+#define CMD_CAL_PT_GET          0x0BU   /* 查询 VOUT 多点校准表生效项: [idx(1)] */
 
 /* 上行命令字 (MCU -> BLE/PC) */
 #define CMD_RESP_TELEMETRY      0x81U
@@ -34,6 +36,7 @@ extern "C" {
 #define CMD_RESP_DEVICE_INFO    0x83U
 #define CMD_RESP_PARAM          0x84U
 #define CMD_RESP_ADC_RAW        0x85U
+#define CMD_RESP_CAL_PT         0x86U   /* 回复 VOUT 多点校准表项: [idx(1), count(1), vout_mv(4), dac_01mv(2), adc_raw(2)] */
 
 /* ACK 错误码 */
 #define PROTO_ERR_OK            0x00U

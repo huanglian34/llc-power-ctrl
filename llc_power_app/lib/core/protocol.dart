@@ -16,12 +16,17 @@ const int kCmdSysAction = 0x06;
 const int kCmdSetStream = 0x07;
 const int kCmdParamGet = 0x08;
 const int kCmdParamSet = 0x09;
+const int kCmdCalPtSet = 0x0A;
+const int kCmdCalPtGet = 0x0B;
 
 const int kCmdRespTelemetry = 0x81;
 const int kCmdRespAck = 0x82;
 const int kCmdRespDeviceInfo = 0x83;
 const int kCmdRespParam = 0x84;
 const int kCmdRespAdcRaw = 0x85;
+const int kCmdRespCalPt = 0x86;
+
+const int kVoutCalMaxPoints = 16;
 
 const int kSysActClearFault = 0x01;
 const int kSysActCalZero = 0x02;
@@ -59,7 +64,7 @@ const Map<int, String> kStateNames = {
 };
 
 const List<ParamDef> kParams = [
-  ParamDef(id: 0x01, name: 'OVP 过压阈值 (mV)', defaultValue: 83000, unit: 'mV'),
+  ParamDef(id: 0x01, name: 'OVP 过压阈值 (mV)', defaultValue: 80000, unit: 'mV'),
   ParamDef(id: 0x02, name: 'OCP 过流阈值 (mA)', defaultValue: 28000, unit: 'mA'),
   ParamDef(id: 0x03, name: 'OTP 过温阈值 (0.1°C)', defaultValue: 850, unit: '0.1°C'),
   ParamDef(id: 0x04, name: '电流灵敏度 (mV/A)', defaultValue: 100, unit: 'mV/A'),
@@ -256,6 +261,108 @@ AdcRawData? parseAdcRaw(Uint8List payload) {
   );
 }
 
+VoutCalPoint? parseVoutCalPoint(Uint8List payload) {
+  if (payload.length != 8 && payload.length != 10) return null;
+  final bd = ByteData.sublistView(payload);
+  return VoutCalPoint(
+    idx: bd.getUint8(0),
+    count: bd.getUint8(1),
+    voutMv: bd.getUint32(2, Endian.little),
+    dac01Mv: bd.getUint16(6, Endian.little),
+    adcRaw: payload.length >= 10 ? bd.getUint16(8, Endian.little) : 0,
+  );
+}
+
+class VoutCalValidation {
+  final bool valid;
+  final String? error;
+  final List<double> segmentSlopes;
+
+  const VoutCalValidation({
+    required this.valid,
+    this.error,
+    this.segmentSlopes = const [],
+  });
+}
+
+VoutCalValidation validateVoutCalPoints(List<VoutCalPoint> pts) {
+  if (pts.length < 2) {
+    return const VoutCalValidation(valid: false, error: '至少需要 2 个校准点');
+  }
+  if (pts.length > kVoutCalMaxPoints) {
+    return const VoutCalValidation(
+        valid: false, error: '校准点数量不能超过 $kVoutCalMaxPoints 个');
+  }
+
+  var hasAdcAny = false;
+  var hasAdcAll = true;
+  for (var i = 0; i < pts.length; i++) {
+    final p = pts[i];
+    if (p.voutMv < 30000 || p.voutMv > 80000) {
+      return VoutCalValidation(
+          valid: false, error: '第 ${i + 1} 点实测电压越界 (需在 30.0 ~ 80.0 V)');
+    }
+    if (p.dac01Mv < 0 || p.dac01Mv > 25000) {
+      return VoutCalValidation(
+          valid: false, error: '第 ${i + 1} 点 DAC_CV 越界 (需在 0 ~ 2.5 V)');
+    }
+    if (p.adcRaw < 0 || p.adcRaw > 4095) {
+      return VoutCalValidation(
+          valid: false, error: '第 ${i + 1} 点 ADC 原始值越界 (需在 0 ~ 4095)');
+    }
+    if (p.adcRaw > 0) {
+      hasAdcAny = true;
+    } else {
+      hasAdcAll = false;
+    }
+  }
+  if (hasAdcAny && !hasAdcAll) {
+    return const VoutCalValidation(
+        valid: false, error: '部分挡位未采到 ADC 原始值，请逐挡点击「输出」重新采集');
+  }
+
+  final slopes = <double>[];
+  for (var i = 0; i < pts.length - 1; i++) {
+    final p0 = pts[i];
+    final p1 = pts[i + 1];
+    final dvMv = p1.voutMv - p0.voutMv;
+    if (dvMv < 500) {
+      return VoutCalValidation(
+        valid: false,
+        error: '第 ${i + 1} → ${i + 2} 点电压需严格递增且间隔 ≥ 0.5V',
+        segmentSlopes: slopes,
+      );
+    }
+    final dd01Mv = p0.dac01Mv - p1.dac01Mv;
+    if (dd01Mv <= 0) {
+      return VoutCalValidation(
+        valid: false,
+        error: '第 ${i + 1} → ${i + 2} 点 DAC_CV 需严格递减 (反相控制)',
+        segmentSlopes: slopes,
+      );
+    }
+    if (hasAdcAll && p1.adcRaw <= p0.adcRaw) {
+      return VoutCalValidation(
+        valid: false,
+        error: '第 ${i + 1} → ${i + 2} 点 ADC 原始值未递增 (${p0.adcRaw} → ${p1.adcRaw})，请确认输出已开启后再点「输出」',
+        segmentSlopes: slopes,
+      );
+    }
+    final slope = (dvMv * 10.0) / dd01Mv; // V/V
+    slopes.add(slope);
+    if (slope < 9.0 || slope > 21.0) {
+      return VoutCalValidation(
+        valid: false,
+        error:
+            '第 ${i + 1} → ${i + 2} 段斜率异常 (${slope.toStringAsFixed(2)} V/V，允许 9.0~21.0)，请核对万用表读数',
+        segmentSlopes: slopes,
+      );
+    }
+  }
+
+  return VoutCalValidation(valid: true, segmentSlopes: slopes);
+}
+
 // ======================== VOUT/IOUT -> DAC 换算公式 ========================
 
 double calcDacCvFromVout(
@@ -269,7 +376,7 @@ double calcDacCvFromVout(
   final useCustomRange = voutMinV != null &&
       voutMaxV != null &&
       voutMaxV > voutMinV + 1.0 &&
-      ((voutMaxV - 79.60).abs() > 0.05 || (voutMinV - 39.27).abs() > 0.05);
+      ((voutMaxV - 77.00).abs() > 0.05 || (voutMinV - 39.27).abs() > 0.05);
 
   if (useCustomRange) {
     final clamped = voutV.clamp(voutMinV, voutMaxV);
@@ -277,7 +384,7 @@ double calcDacCvFromVout(
     return dacV.clamp(0.0, 2.5);
   }
 
-  final voutMv = (voutV * 1000).round().clamp(39272, 79603);
+  final voutMv = (voutV * 1000).round().clamp(39272, 77000);
   final diffMv = 79603 - voutMv;
   final dac01Mv =
       ((diffMv * 100000 + (161323 ~/ 2)) ~/ 161323).clamp(0, 25000);

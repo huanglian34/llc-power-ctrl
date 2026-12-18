@@ -1,14 +1,16 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:provider/provider.dart';
 
 import 'package:llc_power_app/main.dart';
-import 'package:llc_power_app/services/power_controller.dart';
+import 'package:llc_power_app/providers/app_providers.dart';
 
 void main() {
   testWidgets('LlcPowerApp renders navigation bar with 3 tabs', (tester) async {
     await tester.pumpWidget(
-      ChangeNotifierProvider(
-        create: (_) => PowerController(autoInit: false),
+      ProviderScope(
+        overrides: [
+          autoInitProvider.overrideWithValue(false),
+        ],
         child: const LlcPowerApp(),
       ),
     );

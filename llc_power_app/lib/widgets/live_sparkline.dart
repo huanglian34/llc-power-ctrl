@@ -1,5 +1,6 @@
 import 'dart:math' as math;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../models/power_models.dart';
 import '../theme/app_theme.dart';
@@ -157,10 +158,9 @@ class LiveTrendCard extends StatelessWidget {
       return '${lo.toStringAsFixed(2)} ~ ${hi.toStringAsFixed(2)} $unit';
     }
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        child: Column(
+    return ShadCard(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -243,6 +243,123 @@ class LiveTrendCard extends StatelessWidget {
             ),
           ],
         ),
+    );
+  }
+}
+
+/// Borderless compact dual-channel V/I trend strip designed to embed directly
+/// inside the sticky instrument header card.
+class InlineLiveTrendStrip extends StatelessWidget {
+  final List<HistoryPoint> history;
+  final bool dark;
+
+  const InlineLiveTrendStrip({
+    super.key,
+    required this.history,
+    required this.dark,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
+    final iColor = dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8);
+
+    final recent =
+        history.length > 100 ? history.sublist(history.length - 100) : history;
+    final vList = recent.map((e) => e.vout).toList(growable: false);
+    final iList = recent.map((e) => e.iout).toList(growable: false);
+
+    String minMaxStr(List<double> arr, String unit) {
+      if (arr.isEmpty) return '-- / -- $unit';
+      var lo = arr.first;
+      var hi = arr.first;
+      for (final v in arr) {
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+      return '${lo.toStringAsFixed(2)}~${hi.toStringAsFixed(2)}$unit';
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: dark ? 0.35 : 0.45),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('VOUT',
+                        style: kMonoStyle.copyWith(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.bold,
+                            color: vColor)),
+                    Flexible(
+                      child: Text(
+                        minMaxStr(vList, 'V'),
+                        style: kMonoStyle.copyWith(
+                            fontSize: 9, color: cs.onSurfaceVariant),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                MiniSparkline(
+                  values: vList,
+                  color: vColor,
+                  height: 24,
+                  strokeWidth: 1.5,
+                ),
+              ],
+            ),
+          ),
+          Container(
+            width: 1,
+            height: 32,
+            margin: const EdgeInsets.symmetric(horizontal: 10),
+            color: cs.outlineVariant.withValues(alpha: 0.35),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('IOUT',
+                        style: kMonoStyle.copyWith(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.bold,
+                            color: iColor)),
+                    Flexible(
+                      child: Text(
+                        minMaxStr(iList, 'A'),
+                        style: kMonoStyle.copyWith(
+                            fontSize: 9, color: cs.onSurfaceVariant),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                MiniSparkline(
+                  values: iList,
+                  color: iColor,
+                  height: 24,
+                  strokeWidth: 1.5,
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

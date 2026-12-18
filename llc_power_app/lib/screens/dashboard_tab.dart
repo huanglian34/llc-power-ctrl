@@ -1,16 +1,17 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../core/protocol.dart';
-import '../models/power_models.dart';
-import '../services/power_controller.dart';
+import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
 import '../widgets/dac_control_panel.dart';
 import '../widgets/hold_step_button.dart';
 import '../widgets/live_sparkline.dart';
+import '../widgets/motion_widgets.dart';
 
-class DashboardTab extends StatefulWidget {
+class DashboardTab extends ConsumerStatefulWidget {
   final VoidCallback onOpenCalib;
   final bool isActive;
 
@@ -21,10 +22,10 @@ class DashboardTab extends StatefulWidget {
   });
 
   @override
-  State<DashboardTab> createState() => _DashboardTabState();
+  ConsumerState<DashboardTab> createState() => _DashboardTabState();
 }
 
-class _DashboardTabState extends State<DashboardTab> {
+class _DashboardTabState extends ConsumerState<DashboardTab> {
   static const List<double> _vPresets = [42, 48, 60, 72];
   static const List<double> _iPresets = [2, 5, 10, 20];
 
@@ -36,6 +37,7 @@ class _DashboardTabState extends State<DashboardTab> {
 
   int _fanDuty = 50;
   bool _fanExpanded = false;
+  bool _headerTrendExpanded = true;
   int _selectedParamId = kParams.first.id;
   final TextEditingController _paramCtrl =
       TextEditingController(text: '${kParams.first.defaultValue}');
@@ -75,129 +77,135 @@ class _DashboardTabState extends State<DashboardTab> {
     c.selection = TextSelection(baseOffset: 0, extentOffset: c.text.length);
   }
 
-  Future<void> _requestPowerToggle(PowerController ctrl, bool turnOn) async {
+  Future<void> _requestPowerToggle(bool turnOn) async {
+    final session = ref.read(powerSessionProvider);
     // OFF is always instant for emergency safety
     if (!turnOn) {
       HapticFeedback.mediumImpact();
-      await _exec(() => ctrl.setPower(false));
+      await _exec(() => session.setPower(false));
       return;
     }
 
-    if (!ctrl.safeOutputGuard) {
+    if (!ref.read(settingsProvider).safeOutputGuard) {
       HapticFeedback.mediumImpact();
-      await _exec(() => ctrl.setPower(true));
+      await _exec(() => session.setPower(true));
       return;
     }
 
-    final ok = await showDialog<bool>(
+    final ok = await showShadDialog<bool>(
       context: context,
       builder: (ctx) {
-        final cs = Theme.of(ctx).colorScheme;
-        return AlertDialog(
+        final shadCs = ShadTheme.of(ctx).colorScheme;
+        return ShadDialog.alert(
           title: Row(
             children: [
-              Icon(Icons.bolt, color: Colors.amber.shade700, size: 22),
+              Icon(LucideIcons.zap, color: Colors.amber.shade600, size: 18),
               const SizedBox(width: 8),
-              const Text('确认开启高压输出？', style: TextStyle(fontSize: 16)),
+              const Text('确认开启高压输出？'),
             ],
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
+          description: Text(
+            '请确认负载接线安全。关闭输出 (OFF) 始终支持一键急停，也可在右上角设置中关闭此确认。',
+            style: TextStyle(fontSize: 12, color: shadCs.mutedForeground),
+          ),
+          actions: [
+            ShadButton.outline(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            ShadButton(
+              backgroundColor: const Color(0xFF059669),
+              hoverBackgroundColor: const Color(0xFF047857),
+              foregroundColor: Colors.white,
+              leading: const Icon(LucideIcons.power, size: 15),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确认开启 ON'),
+            ),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: shadCs.muted,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: shadCs.border),
+              ),
+              child: Text(
                 '当前设定目标：${_targetV.toStringAsFixed(2)} V / 限流 ${_targetI.toStringAsFixed(2)} A',
                 style: kMonoStyle.copyWith(
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
-                  color: cs.primary,
+                  color: shadCs.foreground,
                 ),
               ),
-              const SizedBox(height: 8),
-              Text(
-                '请确认负载接线安全。关闭输出 (OFF) 始终支持一键急停，也可在右上角设置中关闭此确认。',
-                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-              ),
-            ],
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消'),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF059669),
-                foregroundColor: Colors.white,
-              ),
-              icon: const Icon(Icons.power_settings_new, size: 16),
-              label: const Text('确认开启 ON'),
-            ),
-          ],
         );
       },
     );
 
     if (ok == true && mounted) {
       HapticFeedback.heavyImpact();
-      await _exec(() => ctrl.setPower(true));
+      await _exec(() => session.setPower(true));
     }
   }
 
-  void _applyVout(PowerController ctrl, [double? override]) {
+  void _applyVout([double? override]) {
     final parsed = override ?? double.tryParse(_vCtrl.text);
     if (parsed == null) {
       showAppToast(context, '请输入合法的电压数值', isError: true);
       return;
     }
-    final clamped =
-        parsed.clamp(ctrl.deviceInfo.voutMinV, ctrl.deviceInfo.voutMaxV);
+    final info = ref.read(deviceInfoProvider);
+    final clamped = parsed.clamp(info.voutMinV, info.voutMaxV);
     HapticFeedback.lightImpact();
     setState(() {
       _targetV = clamped;
       _vCtrl.text = clamped.toStringAsFixed(2);
     });
-    _exec(() => ctrl.setVi(vout: clamped));
+    _exec(() => ref.read(powerSessionProvider).setVi(vout: clamped));
   }
 
-  void _applyIout(PowerController ctrl, [double? override]) {
+  void _applyIout([double? override]) {
     final parsed = override ?? double.tryParse(_iCtrl.text);
     if (parsed == null) {
       showAppToast(context, '请输入合法的电流数值', isError: true);
       return;
     }
-    final clamped = parsed.clamp(0.2, ctrl.deviceInfo.ioutMaxA);
+    final info = ref.read(deviceInfoProvider);
+    final clamped = parsed.clamp(0.2, info.ioutMaxA);
     HapticFeedback.lightImpact();
     setState(() {
       _targetI = clamped;
       _iCtrl.text = clamped.toStringAsFixed(2);
     });
-    _exec(() => ctrl.setVi(iout: clamped));
+    _exec(() => ref.read(powerSessionProvider).setVi(iout: clamped));
   }
 
-  void _stepV(PowerController ctrl, double delta) {
+  void _stepV(double delta) {
+    final info = ref.read(deviceInfoProvider);
     final cur = double.tryParse(_vCtrl.text) ?? _targetV;
-    final next =
-        (cur + delta).clamp(ctrl.deviceInfo.voutMinV, ctrl.deviceInfo.voutMaxV);
+    final next = (cur + delta).clamp(info.voutMinV, info.voutMaxV);
     setState(() {
       _targetV = next;
       _vCtrl.text = next.toStringAsFixed(2);
     });
     if (_viAutoSend) {
-      _exec(() => ctrl.setVi(vout: next));
+      _exec(() => ref.read(powerSessionProvider).setVi(vout: next));
     }
   }
 
-  void _stepI(PowerController ctrl, double delta) {
+  void _stepI(double delta) {
+    final info = ref.read(deviceInfoProvider);
     final cur = double.tryParse(_iCtrl.text) ?? _targetI;
-    final next = (cur + delta).clamp(0.2, ctrl.deviceInfo.ioutMaxA);
+    final next = (cur + delta).clamp(0.2, info.ioutMaxA);
     setState(() {
       _targetI = next;
       _iCtrl.text = next.toStringAsFixed(2);
     });
     if (_viAutoSend) {
-      _exec(() => ctrl.setVi(iout: next));
+      _exec(() => ref.read(powerSessionProvider).setVi(iout: next));
     }
   }
 
@@ -226,10 +234,16 @@ class _DashboardTabState extends State<DashboardTab> {
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
             child: RepaintBoundary(
-              child: Selector<PowerController, (TelemetryData, CommStats)>(
-                selector: (_, c) => (c.displayTelemetry, c.stats),
-                builder: (context, data, _) => _buildMobileStickyHeader(
-                    context, data.$1, data.$2, cs, dark),
+              child: Consumer(
+                builder: (context, ref, _) {
+                  final tel = widget.isActive
+                      ? ref.watch(telemetryProvider.select((t) => t.display))
+                      : ref.read(telemetryProvider).display;
+                  final stats = widget.isActive
+                      ? ref.watch(logsProvider.select((l) => l.stats))
+                      : ref.read(logsProvider).stats;
+                  return _buildMobileStickyHeader(context, tel, stats, cs, dark);
+                },
               ),
             ),
           ),
@@ -293,7 +307,6 @@ class _DashboardTabState extends State<DashboardTab> {
     ColorScheme cs,
     bool dark,
   ) {
-    final ctrl = context.read<PowerController>();
     final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
     final iColor = dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8);
     final pColor = dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
@@ -377,8 +390,30 @@ class _DashboardTabState extends State<DashboardTab> {
                 ),
               ],
             ),
+            // Row 2: Embedded compact V/I trend strip (collapsible)
+            AnimatedSize(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              child: _headerTrendExpanded
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Consumer(
+                        builder: (_, ref, _) {
+                          final history = widget.isActive
+                              ? ref.watch(
+                                  telemetryProvider.select((t) => t.history))
+                              : ref.read(telemetryProvider).history;
+                          return InlineLiveTrendStrip(
+                            history: history,
+                            dark: dark,
+                          );
+                        },
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
             const SizedBox(height: 8),
-            // Row 2: Status chips + Sticky ON/OFF toggle button
+            // Row 3: Status chips + Trend toggle + Sticky ON/OFF toggle button
             Row(
               children: [
                 // State dot + label
@@ -454,27 +489,63 @@ class _DashboardTabState extends State<DashboardTab> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                // Sticky Master ON/OFF Pill
-                FilledButton.icon(
-                  onPressed: () => _requestPowerToggle(ctrl, !isRunning),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: isRunning
-                        ? const Color(0xFFE11D48)
-                        : const Color(0xFF059669),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    minimumSize: const Size(0, 32),
-                  ),
-                  icon: Icon(
-                    isRunning ? Icons.power_off : Icons.power_settings_new,
-                    size: 15,
-                  ),
-                  label: Text(
-                    isRunning ? '关闭 OFF' : '开启 ON',
-                    style: const TextStyle(
-                        fontSize: 11, fontWeight: FontWeight.bold),
+                // Toggle embedded V/I trend strip
+                Tooltip(
+                  message: _headerTrendExpanded ? '收起实时趋势图' : '展开实时趋势图',
+                  child: InkWell(
+                    onTap: () => setState(
+                        () => _headerTrendExpanded = !_headerTrendExpanded),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: _headerTrendExpanded
+                            ? cs.primaryContainer.withValues(alpha: 0.7)
+                            : cs.surfaceContainerHighest.withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        Icons.show_chart,
+                        size: 15,
+                        color: _headerTrendExpanded
+                            ? cs.onPrimaryContainer
+                            : cs.onSurfaceVariant,
+                      ),
+                    ),
                   ),
                 ),
+                const SizedBox(width: 6),
+                // Sticky Master ON/OFF Pill
+                if (isRunning)
+                  ShadButton.destructive(
+                    size: ShadButtonSize.sm,
+                    height: 32,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    onPressed: () => _requestPowerToggle(false),
+                    leading: const Icon(LucideIcons.powerOff, size: 14),
+                    child: const Text(
+                      '关闭 OFF',
+                      style:
+                          TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                    ),
+                  )
+                else
+                  ShadButton(
+                    size: ShadButtonSize.sm,
+                    height: 32,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    backgroundColor: const Color(0xFF059669),
+                    hoverBackgroundColor: const Color(0xFF047857),
+                    foregroundColor: Colors.white,
+                    onPressed: () => _requestPowerToggle(true),
+                    leading: const Icon(LucideIcons.power, size: 14),
+                    child: const Text(
+                      '开启 ON',
+                      style:
+                          TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                    ),
+                  ),
               ],
             ),
           ],
@@ -489,12 +560,13 @@ class _DashboardTabState extends State<DashboardTab> {
     ColorScheme cs,
     bool dark,
   ) {
-    final ctrl = context.read<PowerController>();
-    return Selector<PowerController, (DeviceInfo, int)>(
-      selector: (_, c) =>
-          (c.deviceInfo, c.paramValues[kParamIsenseMvPerA] ?? 100),
-      builder: (context, data, _) {
-        final (info, isenseMvPerA) = data;
+    return Consumer(
+      builder: (context, ref, _) {
+        final info = ref.watch(deviceInfoProvider);
+        final isenseMvPerA = ref.watch(
+          paramsProvider.select((p) => p[kParamIsenseMvPerA] ?? 100),
+        );
+        final session = ref.read(powerSessionProvider);
         return ListView(
           padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
           children: [
@@ -544,29 +616,27 @@ class _DashboardTabState extends State<DashboardTab> {
                   ),
                 ),
                 const Spacer(),
-                FilledButton.tonalIcon(
+                ShadButton.outline(
+                  size: ShadButtonSize.sm,
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   onPressed: () {
                     HapticFeedback.lightImpact();
-                    _exec(() => ctrl.sysAction(kSysActClearFault), '已清故障');
+                    _exec(() => session.sysAction(kSysActClearFault), '已清故障');
                   },
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(0, 30),
-                  ),
-                  icon: const Icon(Icons.refresh, size: 14),
-                  label: const Text('清故障', style: TextStyle(fontSize: 11)),
+                  leading: const Icon(LucideIcons.rotateCcw, size: 13),
+                  child: const Text('清故障', style: TextStyle(fontSize: 11)),
                 ),
                 const SizedBox(width: 6),
-                FilledButton.tonal(
+                ShadButton.outline(
+                  size: ShadButtonSize.sm,
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   onPressed: () {
                     HapticFeedback.lightImpact();
                     _exec(
-                        () => ctrl.sysAction(kSysActCalZero), '空载电流校零完成');
+                        () => session.sysAction(kSysActCalZero), '空载电流校零完成');
                   },
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(0, 30),
-                  ),
                   child: const Text('校零', style: TextStyle(fontSize: 11)),
                 ),
               ],
@@ -574,7 +644,7 @@ class _DashboardTabState extends State<DashboardTab> {
             const SizedBox(height: 10),
 
             // VOUT & IOUT Card
-            _buildViControlCard(ctrl, info, isenseMvPerA, cs, dark),
+            _buildViControlCard(info, isenseMvPerA, cs, dark),
             const SizedBox(height: 10),
 
             // Compact Collapsible Fan Control Card (keeps core V/I on 1 screen)
@@ -618,40 +688,44 @@ class _DashboardTabState extends State<DashboardTab> {
                           ),
                         ),
                         const Spacer(),
-                        FilledButton.tonal(
+                        ShadButton.outline(
+                          size: ShadButtonSize.sm,
+                          height: 28,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
                           onPressed: () =>
-                              _exec(() => ctrl.setFan(false, 0)),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            minimumSize: const Size(0, 28),
-                          ),
+                              _exec(() => session.setFan(false, 0)),
                           child: const Text('自动', style: TextStyle(fontSize: 11)),
                         ),
                         const SizedBox(width: 6),
-                        FilledButton(
+                        ShadButton(
+                          size: ShadButtonSize.sm,
+                          height: 28,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
                           onPressed: () =>
-                              _exec(() => ctrl.setFan(true, _fanDuty)),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            minimumSize: const Size(0, 28),
-                          ),
+                              _exec(() => session.setFan(true, _fanDuty)),
                           child: const Text('手动', style: TextStyle(fontSize: 11)),
                         ),
                       ],
                     ),
-                    if (_fanExpanded)
-                      Slider(
-                        min: 0,
-                        max: 100,
-                        divisions: 100,
-                        value: _fanDuty.toDouble(),
-                        onChanged: (v) => setState(() => _fanDuty = v.round()),
-                        onChangeEnd: (v) {
-                          if (_viAutoSend) {
-                            _exec(() => ctrl.setFan(true, v.round()));
-                          }
-                        },
-                      ),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOutCubic,
+                      child: _fanExpanded
+                          ? Slider(
+                              min: 0,
+                              max: 100,
+                              divisions: 100,
+                              value: _fanDuty.toDouble(),
+                              onChanged: (v) =>
+                                  setState(() => _fanDuty = v.round()),
+                              onChangeEnd: (v) {
+                                if (_viAutoSend) {
+                                  _exec(() => session.setFan(true, v.round()));
+                                }
+                              },
+                            )
+                          : const SizedBox.shrink(),
+                    ),
                   ],
                 ),
               ),
@@ -671,34 +745,31 @@ class _DashboardTabState extends State<DashboardTab> {
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
       children: [
         RepaintBoundary(
-          child: Selector<PowerController, List<HistoryPoint>>(
-            selector: (_, c) => c.history,
-            builder: (_, history, _) => LiveTrendCard(
-              history: history,
-              dark: dark,
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        RepaintBoundary(
-          child: Selector<PowerController,
-              (TelemetryData, AdcRawData, DeviceInfo, int)>(
-            selector: (_, c) => (
-              c.telemetry,
-              c.adcRaw,
-              c.deviceInfo,
-              c.paramValues[kParamVddaMv] ?? 3300,
-            ),
-            builder: (context, data, _) => _buildTelemetryAdcCard(
-              context.read<PowerController>(),
-              data.$1,
-              data.$2,
-              data.$3,
-              data.$4,
-              cs,
-              dark,
-              isDesktop: false,
-            ),
+          child: Consumer(
+            builder: (context, ref, _) {
+              final tel = widget.isActive
+                  ? ref.watch(telemetryProvider.select((t) => t.raw))
+                  : ref.read(telemetryProvider).raw;
+              final adc = widget.isActive
+                  ? ref.watch(telemetryProvider.select((t) => t.adcRaw))
+                  : ref.read(telemetryProvider).adcRaw;
+              final info = widget.isActive
+                  ? ref.watch(deviceInfoProvider)
+                  : ref.read(deviceInfoProvider);
+              final vddaMv = widget.isActive
+                  ? ref.watch(
+                      paramsProvider.select((p) => p[kParamVddaMv] ?? 3300))
+                  : (ref.read(paramsProvider)[kParamVddaMv] ?? 3300);
+              return _buildTelemetryAdcCard(
+                tel,
+                adc,
+                info,
+                vddaMv,
+                cs,
+                dark,
+                isDesktop: false,
+              );
+            },
           ),
         ),
         const SizedBox(height: 12),
@@ -722,32 +793,39 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   Widget _buildMobileParamsCommTab(BuildContext context, ColorScheme cs) {
-    final ctrl = widget.isActive
-        ? context.watch<PowerController>()
-        : context.read<PowerController>();
-    final liveParamVal = ctrl.paramValues[_selectedParamId];
-    if (liveParamVal != null && liveParamVal != _lastSyncedParamVal) {
-      _lastSyncedParamVal = liveParamVal;
-      _paramCtrl.text = '$liveParamVal';
-    }
+    return Consumer(
+      builder: (context, ref, _) {
+        final pv = widget.isActive
+            ? ref.watch(paramsProvider)
+            : ref.read(paramsProvider);
+        final status = widget.isActive
+            ? ref.watch(connectionProvider.select((c) => c.status))
+            : ref.read(connectionProvider).status;
+        final liveParamVal = pv[_selectedParamId];
+        if (liveParamVal != null && liveParamVal != _lastSyncedParamVal) {
+          _lastSyncedParamVal = liveParamVal;
+          _paramCtrl.text = '$liveParamVal';
+        }
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: _buildParamCalibSection(ctrl, cs),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: _buildCommMtuSection(ctrl, ctrl.status, cs),
-          ),
-        ),
-      ],
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: _buildParamCalibSection(pv, cs),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: _buildCommMtuSection(status, cs),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -755,12 +833,15 @@ class _DashboardTabState extends State<DashboardTab> {
   // DESKTOP LAYOUT (width >= 1024): Full-Viewport 8:4 2-Column Workbench
   // ========================================================================
   Widget _buildDesktopLayout(BuildContext context) {
-    final ctrl = widget.isActive
-        ? context.watch<PowerController>()
-        : context.read<PowerController>();
     final cs = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final liveParamVal = ctrl.paramValues[_selectedParamId];
+    final pv = widget.isActive
+        ? ref.watch(paramsProvider)
+        : ref.read(paramsProvider);
+    final info = widget.isActive
+        ? ref.watch(deviceInfoProvider)
+        : ref.read(deviceInfoProvider);
+    final liveParamVal = pv[_selectedParamId];
     if (liveParamVal != null && liveParamVal != _lastSyncedParamVal) {
       _lastSyncedParamVal = liveParamVal;
       _paramCtrl.text = '$liveParamVal';
@@ -777,24 +858,57 @@ class _DashboardTabState extends State<DashboardTab> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 RepaintBoundary(
-                    child: _buildDesktopKpiRow(ctrl, cs, dark)),
+                  child: Consumer(
+                    builder: (_, ref, _) {
+                      final tel = widget.isActive
+                          ? ref.watch(
+                              telemetryProvider.select((t) => t.display))
+                          : ref.read(telemetryProvider).display;
+                      final hist = widget.isActive
+                          ? ref.watch(
+                              telemetryProvider.select((t) => t.history))
+                          : ref.read(telemetryProvider).history;
+                      final stats = widget.isActive
+                          ? ref.watch(logsProvider.select((l) => l.stats))
+                          : ref.read(logsProvider).stats;
+                      return _buildDesktopKpiRow(
+                          tel, info, stats, hist, cs, dark);
+                    },
+                  ),
+                ),
                 const SizedBox(height: 12),
                 RepaintBoundary(
-                  child: _buildTelemetryAdcCard(
-                    ctrl,
-                    ctrl.telemetry,
-                    ctrl.adcRaw,
-                    ctrl.deviceInfo,
-                    ctrl.paramValues[kParamVddaMv] ?? 3300,
-                    cs,
-                    dark,
-                    isDesktop: true,
+                  child: Consumer(
+                    builder: (_, ref, _) {
+                      final tel = widget.isActive
+                          ? ref.watch(telemetryProvider.select((t) => t.raw))
+                          : ref.read(telemetryProvider).raw;
+                      final adc = widget.isActive
+                          ? ref.watch(telemetryProvider.select((t) => t.adcRaw))
+                          : ref.read(telemetryProvider).adcRaw;
+                      return _buildTelemetryAdcCard(
+                        tel,
+                        adc,
+                        info,
+                        pv[kParamVddaMv] ?? 3300,
+                        cs,
+                        dark,
+                        isDesktop: true,
+                      );
+                    },
                   ),
                 ),
                 const SizedBox(height: 12),
                 Expanded(
                   child: RepaintBoundary(
-                    child: _buildDesktopLogPanel(ctrl, cs, dark),
+                    child: Consumer(
+                      builder: (_, ref, _) {
+                        final logsState = (widget.isActive && !_logPaused)
+                            ? ref.watch(logsProvider)
+                            : ref.read(logsProvider);
+                        return _buildDesktopLogPanel(logsState, cs, dark);
+                      },
+                    ),
                   ),
                 ),
               ],
@@ -806,17 +920,23 @@ class _DashboardTabState extends State<DashboardTab> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildMasterPowerCard(ctrl, dark),
+                Consumer(
+                  builder: (_, ref, _) {
+                    final tel = widget.isActive
+                        ? ref.watch(telemetryProvider.select((t) => t.raw))
+                        : ref.read(telemetryProvider).raw;
+                    return _buildMasterPowerCard(tel, dark);
+                  },
+                ),
                 const SizedBox(height: 12),
                 _buildViControlCard(
-                  ctrl,
-                  ctrl.deviceInfo,
-                  ctrl.paramValues[kParamIsenseMvPerA] ?? 100,
+                  info,
+                  pv[kParamIsenseMvPerA] ?? 100,
                   cs,
                   dark,
                 ),
                 const SizedBox(height: 12),
-                Expanded(child: _buildDesktopAuxCard(ctrl, cs)),
+                Expanded(child: _buildDesktopAuxCard(pv, cs)),
               ],
             ),
           ),
@@ -828,10 +948,13 @@ class _DashboardTabState extends State<DashboardTab> {
   // ======================== Shared Widgets ========================
 
   Widget _buildDesktopKpiRow(
-      PowerController ctrl, ColorScheme cs, bool dark) {
-    final tel = ctrl.displayTelemetry;
-    final info = ctrl.deviceInfo;
-    final stats = ctrl.stats;
+    TelemetryData tel,
+    DeviceInfo info,
+    CommStats stats,
+    List<HistoryPoint> hist,
+    ColorScheme cs,
+    bool dark,
+  ) {
     final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
     final iColor = dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8);
     final pColor = dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
@@ -844,7 +967,6 @@ class _DashboardTabState extends State<DashboardTab> {
         ? (tel.iout! / info.ioutMaxA.clamp(1.0, 1000.0)).clamp(0.0, 1.0)
         : 0.0;
 
-    final hist = ctrl.history;
     final recentHist =
         hist.length > 80 ? hist.sublist(hist.length - 80) : hist;
     final vSpark = recentHist.map((e) => e.vout).toList(growable: false);
@@ -1049,93 +1171,87 @@ class _DashboardTabState extends State<DashboardTab> {
     );
   }
 
-  Widget _buildMasterPowerCard(PowerController ctrl, bool dark) {
-    final tel = ctrl.telemetry;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                const Text('主输出控制',
-                    style:
-                        TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                const Spacer(),
-                FilledButton.tonalIcon(
-                  onPressed: () =>
-                      _exec(() => ctrl.sysAction(kSysActClearFault), '已清故障'),
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(0, 30),
-                  ),
-                  icon: const Icon(Icons.refresh, size: 14),
-                  label: const Text('清故障', style: TextStyle(fontSize: 11)),
+  Widget _buildMasterPowerCard(TelemetryData tel, bool dark) {
+    final session = ref.read(powerSessionProvider);
+    return ShadCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const Text('主输出控制',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+              const Spacer(),
+              ShadButton.outline(
+                size: ShadButtonSize.sm,
+                height: 30,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                onPressed: () =>
+                    _exec(() => session.sysAction(kSysActClearFault), '已清故障'),
+                leading: const Icon(LucideIcons.rotateCcw, size: 13),
+                child: const Text('清故障', style: TextStyle(fontSize: 11)),
+              ),
+              const SizedBox(width: 6),
+              ShadButton.outline(
+                size: ShadButtonSize.sm,
+                height: 30,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                onPressed: () =>
+                    _exec(() => session.sysAction(kSysActCalZero), '空载电流校零完成'),
+                child: const Text('电流校零', style: TextStyle(fontSize: 11)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: ShadButton(
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  backgroundColor: tel.isRunning
+                      ? const Color(0xFF059669)
+                      : Colors.green.withValues(alpha: dark ? 0.2 : 0.14),
+                  hoverBackgroundColor: const Color(0xFF059669),
+                  foregroundColor: tel.isRunning
+                      ? Colors.white
+                      : (dark
+                          ? Colors.green.shade300
+                          : Colors.green.shade800),
+                  onPressed: () => _requestPowerToggle(true),
+                  leading: const Icon(LucideIcons.power, size: 15),
+                  child: const Text('开启输出 ON',
+                      style:
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                 ),
-                const SizedBox(width: 6),
-                FilledButton.tonal(
-                  onPressed: () =>
-                      _exec(() => ctrl.sysAction(kSysActCalZero), '空载电流校零完成'),
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(0, 30),
-                  ),
-                  child: const Text('电流校零', style: TextStyle(fontSize: 11)),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ShadButton(
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  backgroundColor: !tel.isRunning
+                      ? const Color(0xFFE11D48)
+                      : Colors.red.withValues(alpha: dark ? 0.2 : 0.14),
+                  hoverBackgroundColor: const Color(0xFFE11D48),
+                  foregroundColor: !tel.isRunning
+                      ? Colors.white
+                      : (dark ? Colors.red.shade300 : Colors.red.shade700),
+                  onPressed: () => _requestPowerToggle(false),
+                  leading: const Icon(LucideIcons.powerOff, size: 15),
+                  child: const Text('关闭输出 OFF',
+                      style:
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () => _requestPowerToggle(ctrl, true),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: tel.isRunning
-                          ? const Color(0xFF059669)
-                          : Colors.green.withValues(alpha: 0.16),
-                      foregroundColor: tel.isRunning
-                          ? Colors.white
-                          : (dark
-                              ? Colors.green.shade300
-                              : Colors.green.shade800),
-                      minimumSize: const Size(0, 40),
-                    ),
-                    icon: const Icon(Icons.power_settings_new, size: 17),
-                    label: const Text('开启输出 ON',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.bold)),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () => _requestPowerToggle(ctrl, false),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: !tel.isRunning
-                          ? const Color(0xFFE11D48)
-                          : Colors.red.withValues(alpha: 0.16),
-                      foregroundColor: !tel.isRunning
-                          ? Colors.white
-                          : (dark ? Colors.red.shade300 : Colors.red.shade700),
-                      minimumSize: const Size(0, 40),
-                    ),
-                    icon: const Icon(Icons.power_off, size: 17),
-                    label: const Text('关闭输出 OFF',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.bold)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildViControlCard(
-    PowerController ctrl,
     DeviceInfo info,
     int isenseMvPerA,
     ColorScheme cs,
@@ -1169,7 +1285,7 @@ class _DashboardTabState extends State<DashboardTab> {
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
                     child: InkWell(
-                      onTap: () => _applyVout(ctrl, v),
+                      onTap: () => _applyVout(v),
                       borderRadius: BorderRadius.circular(999),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
@@ -1202,7 +1318,7 @@ class _DashboardTabState extends State<DashboardTab> {
                   });
                 },
                 onChangeEnd: (v) {
-                  if (_viAutoSend) _applyVout(ctrl, v);
+                  if (_viAutoSend) _applyVout(v);
                 },
               ),
             ),
@@ -1211,7 +1327,7 @@ class _DashboardTabState extends State<DashboardTab> {
                 HoldStepButton(
                   icon: Icons.remove,
                   tooltip: '-0.1V (长按连续步进)',
-                  onStep: () => _stepV(ctrl, -0.1),
+                  onStep: () => _stepV(-0.1),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -1224,35 +1340,39 @@ class _DashboardTabState extends State<DashboardTab> {
                         fontSize: 20, letterSpacing: 0.6),
                     onTap: () => _selectAll(_vCtrl),
                     onChanged: (_) => setState(() {}),
-                    onSubmitted: (_) => _applyVout(ctrl),
+                    onSubmitted: (_) => _applyVout(),
                   ),
                 ),
                 const SizedBox(width: 6),
                 HoldStepButton(
                   icon: Icons.add,
                   tooltip: '+0.1V (长按连续步进)',
-                  onStep: () => _stepV(ctrl, 0.1),
+                  onStep: () => _stepV(0.1),
                 ),
                 const SizedBox(width: 6),
-                FilledButton(
-                  onPressed: () => _applyVout(ctrl),
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    minimumSize: const Size(0, 34),
-                  ),
+                ShadButton(
+                  size: ShadButtonSize.sm,
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  onPressed: () => _applyVout(),
                   child: const Text('下发', style: TextStyle(fontSize: 12)),
                 ),
               ],
             ),
             const SizedBox(height: 6),
-            Selector<PowerController, (double?, int?, int)>(
-              selector: (_, c) => (
-                c.telemetry.dacCv,
-                c.adcRaw.dacCv,
-                c.paramValues[kParamVddaMv] ?? 3300,
-              ),
-              builder: (_, data, _) {
-                final (dacCv, adcCvRaw, vddaMv) = data;
+            Consumer(
+              builder: (_, ref, _) {
+                final (dacCv, adcCvRaw) = widget.isActive
+                    ? ref.watch(telemetryProvider
+                        .select((t) => (t.raw.dacCv, t.adcRaw.dacCv)))
+                    : (
+                        ref.read(telemetryProvider).raw.dacCv,
+                        ref.read(telemetryProvider).adcRaw.dacCv,
+                      );
+                final vddaMv = widget.isActive
+                    ? ref.watch(
+                        paramsProvider.select((p) => p[kParamVddaMv] ?? 3300))
+                    : (ref.read(paramsProvider)[kParamVddaMv] ?? 3300);
                 final adcV = adcCvRaw != null
                     ? (adcCvRaw * vddaMv) / 4095000.0
                     : null;
@@ -1312,7 +1432,7 @@ class _DashboardTabState extends State<DashboardTab> {
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
                     child: InkWell(
-                      onTap: () => _applyIout(ctrl, i),
+                      onTap: () => _applyIout(i),
                       borderRadius: BorderRadius.circular(999),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
@@ -1345,7 +1465,7 @@ class _DashboardTabState extends State<DashboardTab> {
                   });
                 },
                 onChangeEnd: (v) {
-                  if (_viAutoSend) _applyIout(ctrl, v);
+                  if (_viAutoSend) _applyIout(v);
                 },
               ),
             ),
@@ -1354,7 +1474,7 @@ class _DashboardTabState extends State<DashboardTab> {
                 HoldStepButton(
                   icon: Icons.remove,
                   tooltip: '-0.5A (长按连续步进)',
-                  onStep: () => _stepI(ctrl, -0.5),
+                  onStep: () => _stepI(-0.5),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -1367,35 +1487,39 @@ class _DashboardTabState extends State<DashboardTab> {
                         fontSize: 20, letterSpacing: 0.6),
                     onTap: () => _selectAll(_iCtrl),
                     onChanged: (_) => setState(() {}),
-                    onSubmitted: (_) => _applyIout(ctrl),
+                    onSubmitted: (_) => _applyIout(),
                   ),
                 ),
                 const SizedBox(width: 6),
                 HoldStepButton(
                   icon: Icons.add,
                   tooltip: '+0.5A (长按连续步进)',
-                  onStep: () => _stepI(ctrl, 0.5),
+                  onStep: () => _stepI(0.5),
                 ),
                 const SizedBox(width: 6),
-                FilledButton(
-                  onPressed: () => _applyIout(ctrl),
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    minimumSize: const Size(0, 34),
-                  ),
+                ShadButton(
+                  size: ShadButtonSize.sm,
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  onPressed: () => _applyIout(),
                   child: const Text('下发', style: TextStyle(fontSize: 12)),
                 ),
               ],
             ),
             const SizedBox(height: 6),
-            Selector<PowerController, (double?, int?, int)>(
-              selector: (_, c) => (
-                c.telemetry.dacCc,
-                c.adcRaw.dacCc,
-                c.paramValues[kParamVddaMv] ?? 3300,
-              ),
-              builder: (_, data, _) {
-                final (dacCc, adcCcRaw, vddaMv) = data;
+            Consumer(
+              builder: (_, ref, _) {
+                final (dacCc, adcCcRaw) = widget.isActive
+                    ? ref.watch(telemetryProvider
+                        .select((t) => (t.raw.dacCc, t.adcRaw.dacCc)))
+                    : (
+                        ref.read(telemetryProvider).raw.dacCc,
+                        ref.read(telemetryProvider).adcRaw.dacCc,
+                      );
+                final vddaMv = widget.isActive
+                    ? ref.watch(
+                        paramsProvider.select((p) => p[kParamVddaMv] ?? 3300))
+                    : (ref.read(paramsProvider)[kParamVddaMv] ?? 3300);
                 final adcV = adcCcRaw != null
                     ? (adcCcRaw * vddaMv) / 4095000.0
                     : null;
@@ -1444,7 +1568,7 @@ class _DashboardTabState extends State<DashboardTab> {
     );
   }
 
-  Widget _buildDesktopAuxCard(PowerController ctrl, ColorScheme cs) {
+  Widget _buildDesktopAuxCard(Map<int, int> pv, ColorScheme cs) {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -1471,15 +1595,22 @@ class _DashboardTabState extends State<DashboardTab> {
             const SizedBox(height: 10),
             Expanded(
               child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (_auxIndex == 0) _buildFanAndParamSection(ctrl, cs),
-                    if (_auxIndex == 1)
-                      DacControlPanel(onOpenCalib: widget.onOpenCalib),
-                    if (_auxIndex == 2)
-                      _buildCommMtuSection(ctrl, ctrl.status, cs),
-                  ],
+                child: SmoothSwitchTransition(
+                  child: KeyedSubtree(
+                    key: ValueKey('aux_$_auxIndex'),
+                    child: switch (_auxIndex) {
+                      0 => _buildFanAndParamSection(pv, cs),
+                      1 => DacControlPanel(onOpenCalib: widget.onOpenCalib),
+                      _ => Consumer(
+                          builder: (_, ref, _) {
+                            final status = ref.watch(
+                              connectionProvider.select((c) => c.status),
+                            );
+                            return _buildCommMtuSection(status, cs);
+                          },
+                        ),
+                    },
+                  ),
                 ),
               ),
             ),
@@ -1490,7 +1621,6 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   Widget _buildTelemetryAdcCard(
-    PowerController ctrl,
     TelemetryData tel,
     AdcRawData adc,
     DeviceInfo info,
@@ -1569,8 +1699,8 @@ class _DashboardTabState extends State<DashboardTab> {
                   const SizedBox(width: 8),
                 ],
                 FilledButton.tonal(
-                  onPressed: () =>
-                      _exec(() => ctrl.sysAction(kSysActGetAdcRaw)),
+                  onPressed: () => _exec(
+                      () => ref.read(powerSessionProvider).sysAction(kSysActGetAdcRaw)),
                   style: FilledButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     minimumSize: const Size(0, 28),
@@ -1635,8 +1765,8 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   Widget _buildDesktopLogPanel(
-      PowerController ctrl, ColorScheme cs, bool dark) {
-    final stats = ctrl.stats;
+      LogsState logsState, ColorScheme cs, bool dark) {
+    final stats = logsState.stats;
     final body = _logMode == 0
         ? Row(
             children: [
@@ -1645,7 +1775,7 @@ class _DashboardTabState extends State<DashboardTab> {
                 child: _LogBox(
                   title: '串口 / BLE 原始收发 (Raw TX / RX)',
                   badge: 'TX ${stats.txCount} · RX ${stats.rxCount}',
-                  child: _buildRawLogList(ctrl.rawLogs, cs, dark),
+                  child: _buildRawLogList(logsState.rawLogs, cs, dark),
                 ),
               ),
               const SizedBox(width: 10),
@@ -1654,7 +1784,7 @@ class _DashboardTabState extends State<DashboardTab> {
                 child: _LogBox(
                   title: '系统事件 (ACK / 诊断)',
                   badge: 'CRC_ERR ${stats.crcErrors}',
-                  child: _buildEventLogList(ctrl.logs, cs, dark),
+                  child: _buildEventLogList(logsState.logs, cs, dark),
                 ),
               ),
             ],
@@ -1663,12 +1793,12 @@ class _DashboardTabState extends State<DashboardTab> {
             ? _LogBox(
                 title: '串口 / BLE 原始收发 (Raw TX / RX)',
                 badge: 'TX ${stats.txCount} · RX ${stats.rxCount}',
-                child: _buildRawLogList(ctrl.rawLogs, cs, dark),
+                child: _buildRawLogList(logsState.rawLogs, cs, dark),
               )
             : _LogBox(
                 title: '系统事件 (ACK / 诊断)',
                 badge: 'CRC_ERR ${stats.crcErrors}',
-                child: _buildEventLogList(ctrl.logs, cs, dark),
+                child: _buildEventLogList(logsState.logs, cs, dark),
               );
 
     return Card(
@@ -1735,27 +1865,36 @@ class _DashboardTabState extends State<DashboardTab> {
                   tooltip: '清空',
                   icon: const Icon(Icons.delete_outline, size: 17),
                   onPressed: () {
+                    final logsNotifier = ref.read(logsProvider.notifier);
                     if (_logMode == 1) {
-                      ctrl.clearLogs('raw');
+                      logsNotifier.clear('raw');
                     } else if (_logMode == 2) {
-                      ctrl.clearLogs('main');
+                      logsNotifier.clear('main');
                     } else {
-                      ctrl.clearLogs('raw');
-                      ctrl.clearLogs('main');
+                      logsNotifier.clear('raw');
+                      logsNotifier.clear('main');
                     }
                   },
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            Expanded(child: body),
+            Expanded(
+              child: SmoothSwitchTransition(
+                child: KeyedSubtree(
+                  key: ValueKey('log_mode_$_logMode'),
+                  child: body,
+                ),
+              ),
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildFanAndParamSection(PowerController ctrl, ColorScheme cs) {
+  Widget _buildFanAndParamSection(Map<int, int> pv, ColorScheme cs) {
+    final session = ref.read(powerSessionProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1780,7 +1919,7 @@ class _DashboardTabState extends State<DashboardTab> {
           children: [
             Expanded(
               child: FilledButton.tonal(
-                onPressed: () => _exec(() => ctrl.setFan(false, 0)),
+                onPressed: () => _exec(() => session.setFan(false, 0)),
                 style: FilledButton.styleFrom(minimumSize: const Size(0, 34)),
                 child: const Text('自动温控', style: TextStyle(fontSize: 12)),
               ),
@@ -1788,7 +1927,7 @@ class _DashboardTabState extends State<DashboardTab> {
             const SizedBox(width: 8),
             Expanded(
               child: FilledButton(
-                onPressed: () => _exec(() => ctrl.setFan(true, _fanDuty)),
+                onPressed: () => _exec(() => session.setFan(true, _fanDuty)),
                 style: FilledButton.styleFrom(minimumSize: const Size(0, 34)),
                 child: Text('设手动 $_fanDuty%',
                     style: const TextStyle(fontSize: 12)),
@@ -1800,12 +1939,13 @@ class _DashboardTabState extends State<DashboardTab> {
           padding: EdgeInsets.symmetric(vertical: 10),
           child: Divider(height: 1),
         ),
-        _buildParamCalibSection(ctrl, cs),
+        _buildParamCalibSection(pv, cs),
       ],
     );
   }
 
-  Widget _buildParamCalibSection(PowerController ctrl, ColorScheme cs) {
+  Widget _buildParamCalibSection(Map<int, int> pv, ColorScheme cs) {
+    final session = ref.read(powerSessionProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1831,7 +1971,7 @@ class _DashboardTabState extends State<DashboardTab> {
           onChanged: (pid) {
             if (pid == null) return;
             final def = kParams.firstWhere((e) => e.id == pid);
-            final cached = ctrl.paramValues[pid] ?? def.defaultValue;
+            final cached = pv[pid] ?? def.defaultValue;
             setState(() {
               _selectedParamId = pid;
               _lastSyncedParamVal = cached;
@@ -1855,7 +1995,7 @@ class _DashboardTabState extends State<DashboardTab> {
             ),
             const SizedBox(width: 6),
             FilledButton.tonal(
-              onPressed: () => _exec(() => ctrl.paramGet(_selectedParamId)),
+              onPressed: () => _exec(() => session.paramGet(_selectedParamId)),
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 minimumSize: const Size(0, 34),
@@ -1870,7 +2010,7 @@ class _DashboardTabState extends State<DashboardTab> {
                   showAppToast(context, '请输入整数参数值', isError: true);
                   return;
                 }
-                _exec(() => ctrl.paramSet(_selectedParamId, v), '参数已写入');
+                _exec(() => session.paramSet(_selectedParamId, v), '参数已写入');
               },
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1884,8 +2024,9 @@ class _DashboardTabState extends State<DashboardTab> {
     );
   }
 
-  Widget _buildCommMtuSection(
-      PowerController ctrl, ConnectionStatus status, ColorScheme cs) {
+  Widget _buildCommMtuSection(ConnectionStatus status, ColorScheme cs) {
+    final session = ref.read(powerSessionProvider);
+    final connNotifier = ref.read(connectionProvider.notifier);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1907,7 +2048,7 @@ class _DashboardTabState extends State<DashboardTab> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 2),
                   child: FilledButton.tonal(
-                    onPressed: () => _exec(() => ctrl.setStream(item.$1)),
+                    onPressed: () => _exec(() => session.setStream(item.$1)),
                     style: FilledButton.styleFrom(
                       padding: EdgeInsets.zero,
                       minimumSize: const Size(0, 30),
@@ -1935,7 +2076,7 @@ class _DashboardTabState extends State<DashboardTab> {
                           TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   FilledButton.tonal(
                     onPressed: () => _exec(() async {
-                      final res = await ctrl.readBleMtu();
+                      final res = await connNotifier.readBleMtu();
                       _mtuCtrl.text = '${res['ble_mtu']}';
                       if (mounted) {
                         showAppToast(context,
@@ -1987,7 +2128,7 @@ class _DashboardTabState extends State<DashboardTab> {
                       onPressed: () {
                         _mtuCtrl.text = '23';
                         _exec(() async {
-                          final res = await ctrl.negotiateBleMtu(23);
+                          final res = await connNotifier.negotiateBleMtu(23);
                           if (mounted) {
                             showAppToast(context,
                                 '已切换兼容模式：发送分片 ${res['ble_tx_chunk']}B');
@@ -2005,7 +2146,7 @@ class _DashboardTabState extends State<DashboardTab> {
                   Expanded(
                     child: FilledButton.tonal(
                       onPressed: () => _exec(() async {
-                        final res = await ctrl.negotiateBleMtu(null);
+                        final res = await connNotifier.negotiateBleMtu(null);
                         _mtuCtrl.text = '${res['ble_mtu']}';
                         if (mounted) {
                           showAppToast(context,
@@ -2045,7 +2186,7 @@ class _DashboardTabState extends State<DashboardTab> {
                         return;
                       }
                       _exec(() async {
-                        final res = await ctrl.negotiateBleMtu(v);
+                        final res = await connNotifier.negotiateBleMtu(v);
                         if (mounted) {
                           final clamped = res['clamped'] == true;
                           showAppToast(
@@ -2069,31 +2210,51 @@ class _DashboardTabState extends State<DashboardTab> {
           ),
         ),
         const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: ctrl.history.isEmpty
-                    ? null
-                    : () => _exec(() async {
-                        final path = await ctrl.shareCsv(
-                            'llc_telemetry.csv', ctrl.exportHistoryCsv());
-                        if (mounted) showAppToast(context, '已导出 CSV: $path');
-                      }),
-                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 32)),
-                icon: const Icon(Icons.download, size: 15),
-                label: Text('导出遥测 CSV (${ctrl.history.length})',
-                    style: const TextStyle(fontSize: 11)),
-              ),
-            ),
-            const SizedBox(width: 6),
-            IconButton.outlined(
-              onPressed: ctrl.history.isEmpty ? null : ctrl.clearHistory,
-              visualDensity: VisualDensity.compact,
-              tooltip: '清空历史曲线数据',
-              icon: const Icon(Icons.delete_outline, size: 16),
-            ),
-          ],
+        Consumer(
+          builder: (_, ref, _) {
+            final historyCount = ref.watch(
+              telemetryProvider.select((t) => t.history.length),
+            );
+            return Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: historyCount == 0
+                        ? null
+                        : () => _exec(() async {
+                            final csv = ref
+                                .read(telemetryProvider.notifier)
+                                .exportHistoryCsv();
+                            final path = await ref
+                                .read(csvExportServiceProvider)
+                                .shareCsv('llc_telemetry.csv', csv);
+                            ref
+                                .read(logsProvider.notifier)
+                                .addLog('CSV 已导出: $path', LogLevel.ok);
+                            if (mounted) {
+                              showAppToast(context, '已导出 CSV: $path');
+                            }
+                          }),
+                    style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 32)),
+                    icon: const Icon(Icons.download, size: 15),
+                    label: Text('导出遥测 CSV ($historyCount)',
+                        style: const TextStyle(fontSize: 11)),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton.outlined(
+                  onPressed: historyCount == 0
+                      ? null
+                      : () =>
+                          ref.read(telemetryProvider.notifier).clearHistory(),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '清空历史曲线数据',
+                  icon: const Icon(Icons.delete_outline, size: 16),
+                ),
+              ],
+            );
+          },
         ),
       ],
     );
@@ -2307,58 +2468,55 @@ class _KpiCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(title,
-                    style:
-                        TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.14),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(icon, size: 13, color: accent),
+    return ShadCard(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(title,
+                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(6),
                 ),
-              ],
-            ),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(
-                  value,
-                  style: kDisplayNumStyle.copyWith(
-                    fontSize: 30,
-                    letterSpacing: 0.4,
-                    color: accent,
-                    height: 1.0,
-                  ),
+                child: Icon(icon, size: 13, color: accent),
+              ),
+            ],
+          ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                value,
+                style: kDisplayNumStyle.copyWith(
+                  fontSize: 30,
+                  letterSpacing: 0.4,
+                  color: accent,
+                  height: 1.0,
                 ),
-                const SizedBox(width: 4),
-                Text(
-                  unit,
-                  style: kMonoStyle.copyWith(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurfaceVariant,
-                  ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                unit,
+                style: kMonoStyle.copyWith(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurfaceVariant,
                 ),
-              ],
-            ),
-            ?sparkline,
-            footer,
-          ],
-        ),
+              ),
+            ],
+          ),
+          ?sparkline,
+          footer,
+        ],
       ),
     );
   }

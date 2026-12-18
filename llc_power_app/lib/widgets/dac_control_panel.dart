@@ -1,25 +1,27 @@
-import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../services/power_controller.dart';
+import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
 
-class DacControlPanel extends StatefulWidget {
+class DacControlPanel extends ConsumerStatefulWidget {
   final VoidCallback onOpenCalib;
 
   const DacControlPanel({super.key, required this.onOpenCalib});
 
   @override
-  State<DacControlPanel> createState() => _DacControlPanelState();
+  ConsumerState<DacControlPanel> createState() => _DacControlPanelState();
 }
 
-class _DacControlPanelState extends State<DacControlPanel> {
+class _DacControlPanelState extends ConsumerState<DacControlPanel> {
   bool _autoApply = false;
   int _syncToken = 0;
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = context.watch<PowerController>();
+    final (dacCv, dacCc) = ref.watch(
+      telemetryProvider.select((t) => (t.raw.dacCv, t.raw.dacCc)),
+    );
     final dark = Theme.of(context).brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
     final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
@@ -76,7 +78,7 @@ class _DacControlPanelState extends State<DacControlPanel> {
         _DacChannelCard(
           channel: 'cv',
           label: 'DAC_CV',
-          actual: ctrl.telemetry.dacCv,
+          actual: dacCv,
           accentColor: vColor,
           autoApplyOnRelease: _autoApply,
           syncToken: _syncToken,
@@ -85,7 +87,7 @@ class _DacControlPanelState extends State<DacControlPanel> {
         _DacChannelCard(
           channel: 'cc',
           label: 'DAC_CC',
-          actual: ctrl.telemetry.dacCc,
+          actual: dacCc,
           accentColor: iColor,
           autoApplyOnRelease: _autoApply,
           syncToken: _syncToken,
@@ -95,7 +97,7 @@ class _DacControlPanelState extends State<DacControlPanel> {
   }
 }
 
-class _DacChannelCard extends StatefulWidget {
+class _DacChannelCard extends ConsumerStatefulWidget {
   final String channel;
   final String label;
   final double? actual;
@@ -113,10 +115,10 @@ class _DacChannelCard extends StatefulWidget {
   });
 
   @override
-  State<_DacChannelCard> createState() => _DacChannelCardState();
+  ConsumerState<_DacChannelCard> createState() => _DacChannelCardState();
 }
 
-class _DacChannelCardState extends State<_DacChannelCard> {
+class _DacChannelCardState extends ConsumerState<_DacChannelCard> {
   late double _draftNum;
   late TextEditingController _textCtrl;
   bool _dragging = false;
@@ -163,12 +165,12 @@ class _DacChannelCardState extends State<_DacChannelCard> {
       _textCtrl.text = clamped.toStringAsFixed(4);
       _busy = true;
     });
-    final ctrl = context.read<PowerController>();
+    final session = ref.read(powerSessionProvider);
     try {
       if (widget.channel == 'cv') {
-        await ctrl.setDac(cv: clamped);
+        await session.setDac(cv: clamped);
       } else {
-        await ctrl.setDac(cc: clamped);
+        await session.setDac(cc: clamped);
       }
       if (mounted) {
         showAppToast(

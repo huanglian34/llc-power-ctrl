@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../core/protocol.dart';
-import '../models/power_models.dart';
-import '../services/power_controller.dart';
+import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
 
 class _FramePreview {
@@ -18,16 +17,16 @@ class _FramePreview {
   const _FramePreview({required this.ok, required this.info, required this.hex});
 }
 
-class DebugTab extends StatefulWidget {
+class DebugTab extends ConsumerStatefulWidget {
   final bool isActive;
 
   const DebugTab({super.key, this.isActive = true});
 
   @override
-  State<DebugTab> createState() => _DebugTabState();
+  ConsumerState<DebugTab> createState() => _DebugTabState();
 }
 
-class _DebugTabState extends State<DebugTab> {
+class _DebugTabState extends ConsumerState<DebugTab> {
   String _monitorTab = 'raw'; // raw | event
   String _dirFilter = 'ALL'; // ALL | TX | RX
   String _viewMode = 'HEX'; // HEX | ASCII | BOTH
@@ -53,11 +52,12 @@ class _DebugTabState extends State<DebugTab> {
     super.dispose();
   }
 
-  void _syncRepeatTimer(PowerController ctrl) {
+  void _syncRepeatTimer() {
     _repeatTimer?.cancel();
     _repeatTimer = null;
-    if (!_repeatEn || !ctrl.status.connected) {
-      if (_repeatEn && !ctrl.status.connected) {
+    final connected = ref.read(connectionProvider).status.connected;
+    if (!_repeatEn || !connected) {
+      if (_repeatEn && !connected) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) setState(() => _repeatEn = false);
         });
@@ -66,12 +66,13 @@ class _DebugTabState extends State<DebugTab> {
     }
     final ms = (int.tryParse(_repeatMsCtrl.text) ?? 500).clamp(50, 60000);
     _repeatTimer = Timer.periodic(Duration(milliseconds: ms), (_) {
-      if (!ctrl.status.connected) {
+      if (!ref.read(connectionProvider).status.connected) {
         _repeatTimer?.cancel();
         if (mounted) setState(() => _repeatEn = false);
         return;
       }
-      ctrl
+      ref
+          .read(powerSessionProvider)
           .sendCustom(_sendMode, _freeCtrl.text, appendCrlf: _appendCrlf)
           .catchError((_) {
         _repeatTimer?.cancel();
@@ -138,7 +139,7 @@ class _DebugTabState extends State<DebugTab> {
     }
   }
 
-  void _sendFree(PowerController ctrl) {
+  void _sendFree() {
     final trimmed = _freeCtrl.text.trim();
     if (trimmed.isEmpty) {
       showAppToast(context, '发送内容不能为空', isError: true);
@@ -149,28 +150,35 @@ class _DebugTabState extends State<DebugTab> {
       _sendHistory.insert(0, trimmed);
       if (_sendHistory.length > 20) _sendHistory.removeLast();
     });
-    _exec(() =>
-        ctrl.sendCustom(_sendMode, _freeCtrl.text, appendCrlf: _appendCrlf));
+    _exec(() => ref
+        .read(powerSessionProvider)
+        .sendCustom(_sendMode, _freeCtrl.text, appendCrlf: _appendCrlf));
   }
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = widget.isActive
-        ? context.watch<PowerController>()
-        : context.read<PowerController>();
+    final logsState = (widget.isActive && !_paused)
+        ? ref.watch(logsProvider)
+        : ref.read(logsProvider);
+    final connected = widget.isActive
+        ? ref.watch(connectionProvider.select((c) => c.status.connected))
+        : ref.read(connectionProvider).status.connected;
+    final customSlots = ref.watch(
+      settingsProvider.select((s) => s.customSlots),
+    );
+    final session = ref.read(powerSessionProvider);
     final cs = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final stats = ctrl.stats;
-    final connected = ctrl.status.connected;
+    final stats = logsState.stats;
 
     if (!_slotsInitialized) {
-      _localSlots = List<CustomSlot>.from(ctrl.customSlots);
+      _localSlots = List<CustomSlot>.from(customSlots);
       _slotsInitialized = true;
     }
 
     final filteredRaw = _dirFilter == 'ALL'
-        ? ctrl.rawLogs
-        : ctrl.rawLogs.where((e) => e.dir == _dirFilter).toList();
+        ? logsState.rawLogs
+        : logsState.rawLogs.where((e) => e.dir == _dirFilter).toList();
     final preview = _buildPreview();
     final isDesktop = MediaQuery.sizeOf(context).width >= 1024;
 
@@ -227,16 +235,16 @@ class _DebugTabState extends State<DebugTab> {
                     );
                   },
                 ))
-          : (ctrl.logs.isEmpty
+          : (logsState.logs.isEmpty
               ? Center(
                   child: Text('暂无系统事件或 ACK 记录...',
                       style: TextStyle(
                           fontSize: 12, color: cs.onSurfaceVariant)))
               : ListView.builder(
                   reverse: true,
-                  itemCount: ctrl.logs.length,
+                  itemCount: logsState.logs.length,
                   itemBuilder: (_, idx) {
-                    final item = ctrl.logs[ctrl.logs.length - 1 - idx];
+                    final item = logsState.logs[logsState.logs.length - 1 - idx];
                     final Color c;
                     switch (item.level) {
                       case LogLevel.ok:
@@ -314,7 +322,7 @@ class _DebugTabState extends State<DebugTab> {
                             .map((e) =>
                                 '[${e.ts}] ${e.dir}(${e.len}B): ${_viewMode == 'ASCII' ? e.ascii : e.hex}')
                             .join('\n')
-                        : ctrl.logs
+                        : logsState.logs
                             .map((e) => '[${e.ts}] ${e.msg}')
                             .join('\n');
                     if (text.isEmpty) {
@@ -329,8 +337,9 @@ class _DebugTabState extends State<DebugTab> {
                   visualDensity: VisualDensity.compact,
                   tooltip: '清空',
                   icon: const Icon(Icons.delete_outline, size: 18),
-                  onPressed: () =>
-                      ctrl.clearLogs(_monitorTab == 'raw' ? 'raw' : 'main'),
+                  onPressed: () => ref
+                      .read(logsProvider.notifier)
+                      .clear(_monitorTab == 'raw' ? 'raw' : 'main'),
                 ),
               ],
             ),
@@ -417,7 +426,7 @@ class _DebugTabState extends State<DebugTab> {
                   selected: {_sendMode},
                   onSelectionChanged: (s) {
                     setState(() => _sendMode = s.first);
-                    if (_repeatEn) _syncRepeatTimer(ctrl);
+                    if (_repeatEn) _syncRepeatTimer();
                   },
                 ),
                 const SizedBox(height: 8),
@@ -445,7 +454,7 @@ class _DebugTabState extends State<DebugTab> {
                         onChanged: connected
                             ? (v) {
                                 setState(() => _repeatEn = v ?? false);
-                                _syncRepeatTimer(ctrl);
+                                _syncRepeatTimer();
                               }
                             : null,
                         visualDensity: VisualDensity.compact,
@@ -461,7 +470,7 @@ class _DebugTabState extends State<DebugTab> {
                         textAlign: TextAlign.right,
                         style: kMonoStyle.copyWith(fontSize: 12),
                         onChanged: (_) {
-                          if (_repeatEn) _syncRepeatTimer(ctrl);
+                          if (_repeatEn) _syncRepeatTimer();
                         },
                       ),
                     ),
@@ -483,13 +492,12 @@ class _DebugTabState extends State<DebugTab> {
                           hintText: 'FRAME: 01 或 04 C0 12 FF FF',
                         ),
                         onChanged: (_) => setState(() {}),
-                        onSubmitted: (_) => _sendFree(ctrl),
+                        onSubmitted: (_) => _sendFree(),
                       ),
                     ),
                     const SizedBox(width: 8),
                     FilledButton.icon(
-                      onPressed:
-                          (!connected || !preview.ok) ? null : () => _sendFree(ctrl),
+                      onPressed: (!connected || !preview.ok) ? null : _sendFree,
                       icon: const Icon(Icons.send, size: 15),
                       label: const Text('发送'),
                     ),
@@ -545,13 +553,13 @@ class _DebugTabState extends State<DebugTab> {
                   title: '电源与保护',
                   children: [
                     _QuickBtn('开启 ON', Colors.green, connected,
-                        () => _exec(() => ctrl.setPower(true))),
+                        () => _exec(() => session.setPower(true))),
                     _QuickBtn('关闭 OFF', Colors.red, connected,
-                        () => _exec(() => ctrl.setPower(false))),
+                        () => _exec(() => session.setPower(false))),
                     _QuickBtn('清故障', null, connected,
-                        () => _exec(() => ctrl.sysAction(kSysActClearFault))),
+                        () => _exec(() => session.sysAction(kSysActClearFault))),
                     _QuickBtn('电流校零', null, connected,
-                        () => _exec(() => ctrl.sysAction(kSysActCalZero))),
+                        () => _exec(() => session.sysAction(kSysActCalZero))),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -559,15 +567,15 @@ class _DebugTabState extends State<DebugTab> {
                   title: '查询与推送',
                   children: [
                     _QuickBtn('查遥测', cs.primary, connected,
-                        () => _exec(() => ctrl.queryTelemetry())),
+                        () => _exec(() => session.queryTelemetry())),
                     _QuickBtn('读 ADC', null, connected,
-                        () => _exec(() => ctrl.sysAction(kSysActGetAdcRaw))),
+                        () => _exec(() => session.sysAction(kSysActGetAdcRaw))),
                     _QuickBtn('设备信息', null, connected,
-                        () => _exec(() => ctrl.sysAction(kSysActGetInfo))),
+                        () => _exec(() => session.sysAction(kSysActGetInfo))),
                     _QuickBtn('推 250ms', null, connected,
-                        () => _exec(() => ctrl.setStream(250))),
+                        () => _exec(() => session.setStream(250))),
                     _QuickBtn('停推 0ms', null, connected,
-                        () => _exec(() => ctrl.setStream(0))),
+                        () => _exec(() => session.setStream(0))),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -575,11 +583,11 @@ class _DebugTabState extends State<DebugTab> {
                   title: '风扇与存储',
                   children: [
                     _QuickBtn('风扇自动', null, connected,
-                        () => _exec(() => ctrl.setFan(false, 0))),
+                        () => _exec(() => session.setFan(false, 0))),
                     _QuickBtn('风扇 50%', null, connected,
-                        () => _exec(() => ctrl.setFan(true, 50))),
+                        () => _exec(() => session.setFan(true, 50))),
                     _QuickBtn('校准存 Flash', null, connected,
-                        () => _exec(() => ctrl.sysAction(kSysActSaveCalib))),
+                        () => _exec(() => session.sysAction(kSysActSaveCalib))),
                   ],
                 ),
               ],
@@ -594,7 +602,7 @@ class _DebugTabState extends State<DebugTab> {
           slot: _localSlots[i],
           connected: connected,
           onChanged: (next) => setState(() => _localSlots[i] = next),
-          onSend: () => _exec(() => ctrl.sendCustom(
+          onSend: () => _exec(() => session.sendCustom(
               _localSlots[i].mode, _localSlots[i].data,
               appendCrlf: _appendCrlf)),
           onDelete: () => setState(() => _localSlots.removeAt(i)),
@@ -630,7 +638,9 @@ class _DebugTabState extends State<DebugTab> {
                 const SizedBox(width: 6),
                 FilledButton.icon(
                   onPressed: () => _exec(
-                      () => ctrl.saveCustomSlots(_localSlots),
+                      () => ref
+                          .read(settingsProvider.notifier)
+                          .saveCustomSlots(_localSlots),
                       '自定义命令槽已保存到本地'),
                   style: FilledButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 10),

@@ -8,7 +8,8 @@ extern "C" {
 #include "main.h"
 
 /* 恒压环路硬件标定参数 (R121=100k, R129=6.8k, R128=6.2k): VOUT = 79.603 - 16.1323 * V_DAC_CV */
-#define POWER_VOUT_MAX_MV           79603U  /* DAC_CV = 0.000V 时理论最高输出电压 (mV) */
+#define POWER_VOUT_NOM_MAX_MV       79603U  /* DAC_CV = 0.000V 时理论换算截距 (mV，仅用于未建表时的公式) */
+#define POWER_VOUT_MAX_MV           77000U  /* 硬件允许最高输出电压上限: 77.0 V (mV) */
 #define POWER_VOUT_MIN_MV           39272U  /* DAC_CV = 2.500V 时理论最低输出电压 (mV) */
 #define POWER_VOUT_SLOPE_X10000     161323U /* 16.1323 * 10000 */
 
@@ -17,7 +18,7 @@ extern "C" {
 #define POWER_IREF_GAIN_X10000      9912U   /* 0.9912 * 10000 */
 
 /* 软件保护默认阈值与去抖时间 */
-#define POWER_OVP_LIMIT_MV          83000U  /* 软件过压保护阈值: 83.0 V (硬件 U31 OVP 需同步调高) */
+#define POWER_OVP_LIMIT_MV          80000U  /* 软件过压保护阈值: 80.0 V (高于 77V 硬件上限 3V 裕量) */
 #define POWER_OCP_LIMIT_MA          28000U  /* 软件过流保护阈值: 28.0 A */
 #define POWER_OTP_LIMIT_01C         850     /* 软件过温保护阈值: 85.0 °C */
 #define POWER_PROTECT_DEBOUNCE_MS   100U    /* 连续超限去抖时间 (ms) */
@@ -37,6 +38,21 @@ typedef enum
 #define POWER_FAULT_OCP             0x02U
 #define POWER_FAULT_OTP             0x04U
 
+/* 输出电压多点分段校准表配置与合法性约束 */
+#define POWER_VOUT_CAL_MAX_POINTS   16U     /* 最多支持 16 个校准点 */
+#define POWER_VOUT_CAL_MIN_STEP_MV  500U    /* 相邻校准点最小电压间隔 0.5 V */
+#define POWER_VOUT_CAL_V_MIN_MV     30000U  /* 单点实测电压合法下限 30.0 V */
+#define POWER_VOUT_CAL_V_MAX_MV     80000U  /* 单点实测电压合法上限 80.0 V */
+#define POWER_VOUT_CAL_SLOPE_MIN    90000U  /* 局部斜率下限 9.0000 V/V (适配高压端轻微饱和收窄) */
+#define POWER_VOUT_CAL_SLOPE_MAX    210000U /* 局部斜率上限 21.0000 V/V */
+
+typedef struct
+{
+    uint32_t vout_mv;   /* 高精度仪表实测输出电压 (mV)，严格递增 */
+    uint16_t dac_01mv;  /* 对应的原始 DAC_CV 设定值 (0.1mV)，严格递减 */
+    uint16_t adc_raw;   /* 该挡位对应的 ADC_CH_VOUT 滤波原始值 (0~4095，0=未采集回退公式) */
+} PowerVoutCalPoint_t;
+
 void         Power_Init(void);
 void         Power_Process(void);
 
@@ -51,6 +67,16 @@ PowerState_t Power_GetState(void);
 uint8_t      Power_GetFaultFlags(void);
 uint8_t      Power_IsCcMode(void);
 uint32_t     Power_GetMaxIoutMa(void);
+
+/* 输出电压多点分段校准表管理接口 */
+uint8_t      Power_VoutCal_ValidateTable(const PowerVoutCalPoint_t *pts, uint8_t count);
+uint8_t      Power_VoutCal_StagePoint(uint8_t idx, uint8_t total_count, uint32_t vout_mv, uint16_t dac_01mv, uint16_t adc_raw);
+uint8_t      Power_VoutCal_CommitStaging(void);
+uint8_t      Power_VoutCal_LoadTable(const PowerVoutCalPoint_t *pts, uint8_t count);
+void         Power_VoutCal_Reset(void);
+uint8_t      Power_VoutCal_GetCount(void);
+uint8_t      Power_VoutCal_GetPoint(uint8_t idx, PowerVoutCalPoint_t *out);
+uint8_t      Power_VoutCal_AdcRawToMv(uint16_t adc_raw, uint32_t *out_mv);
 
 /* 运行时保护阈值读写 */
 uint32_t     Power_GetOvpLimitMv(void);
