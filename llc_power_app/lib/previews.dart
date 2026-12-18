@@ -4,64 +4,24 @@ import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
+import 'models/power_models.dart';
+import 'theme/app_theme.dart';
+
 const TextStyle _kPreviewMono = TextStyle(
   fontFamily: 'Teko',
   fontWeight: FontWeight.w600,
   fontFeatures: [FontFeature.tabularFigures()],
 );
 
-ShadThemeData _previewShadTheme({required bool cyber, required bool dark}) {
-  if (cyber) {
-    return ShadThemeData(
-      brightness: Brightness.dark,
-      radius: BorderRadius.circular(4),
-      textTheme: ShadTextTheme(family: 'SmileySans'),
-      colorScheme: const ShadColorScheme(
-        background: Color(0xFF0B0D0C),
-        foreground: Color(0xFFF1F5EE),
-        card: Color(0xFF121513),
-        cardForeground: Color(0xFFF1F5EE),
-        popover: Color(0xFF121513),
-        popoverForeground: Color(0xFFF1F5EE),
-        primary: Color(0xFFD4FF3E),
-        primaryForeground: Color(0xFF0B0D0C),
-        secondary: Color(0xFF1A1F1B),
-        secondaryForeground: Color(0xFFD4FF3E),
-        muted: Color(0xFF1A1F1B),
-        mutedForeground: Color(0xFF8B9789),
-        accent: Color(0xFF232B14),
-        accentForeground: Color(0xFFD4FF3E),
-        destructive: Color(0xFFFF4D6D),
-        destructiveForeground: Colors.white,
-        border: Color(0xFF2D362B),
-        input: Color(0xFF2D362B),
-        ring: Color(0xFFD4FF3E),
-        selection: Color(0xFF3A4A1C),
-      ),
-    );
-  }
-  return ShadThemeData(
-    brightness: dark ? Brightness.dark : Brightness.light,
-    radius: BorderRadius.circular(10),
-    textTheme: ShadTextTheme(family: 'SmileySans'),
-    colorScheme: dark
-        ? const ShadZincColorScheme.dark(
-            background: Color(0xFF09090B),
-            card: Color(0xFF111113),
-          )
-        : const ShadZincColorScheme.light(
-            background: Color(0xFFFAFAFA),
-            card: Color(0xFFFFFFFF),
-          ),
-  );
-}
-
 Widget _wrapTheme({
   required bool cyber,
   required bool dark,
   required Widget child,
 }) {
-  final shadTheme = _previewShadTheme(cyber: cyber, dark: dark);
+  final shadTheme = buildShadTheme(
+    cyber ? SeedTheme.cyber : SeedTheme.shadcn,
+    dark,
+  );
   return ShadTheme(
     data: shadTheme,
     child: Container(

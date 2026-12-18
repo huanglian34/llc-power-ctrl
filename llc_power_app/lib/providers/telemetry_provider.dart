@@ -9,16 +9,22 @@ import 'logs_provider.dart';
 import 'settings_provider.dart';
 
 class TelemetryState {
+  static const int kUiHistoryWindow = 120;
+
   final TelemetryData raw;
   final TelemetryData display;
   final AdcRawData adcRaw;
+  /// Recent window (up to 120 points) for sparkline rendering.
   final List<HistoryPoint> history;
+  /// Full recorded count (up to 3600 points) available for CSV export.
+  final int historyCount;
 
   const TelemetryState({
     this.raw = const TelemetryData(),
     this.display = const TelemetryData(),
     this.adcRaw = const AdcRawData(),
     this.history = const [],
+    this.historyCount = 0,
   });
 
   TelemetryState copyWith({
@@ -26,12 +32,14 @@ class TelemetryState {
     TelemetryData? display,
     AdcRawData? adcRaw,
     List<HistoryPoint>? history,
+    int? historyCount,
   }) {
     return TelemetryState(
       raw: raw ?? this.raw,
       display: display ?? this.display,
       adcRaw: adcRaw ?? this.adcRaw,
       history: history ?? this.history,
+      historyCount: historyCount ?? this.historyCount,
     );
   }
 }
@@ -79,12 +87,21 @@ class TelemetryNotifier extends Notifier<TelemetryState> {
     });
   }
 
+  List<HistoryPoint> _buildRecentWindow() {
+    final len = _history.length;
+    if (len == 0) return const [];
+    final skip =
+        len > TelemetryState.kUiHistoryWindow ? len - TelemetryState.kUiHistoryWindow : 0;
+    return _history.skip(skip).toList(growable: false);
+  }
+
   void _flushNow() {
     state = TelemetryState(
       raw: _pendingRaw,
       display: _pendingDisplay,
       adcRaw: _pendingAdc,
-      history: _historyDirty ? _history.toList(growable: false) : state.history,
+      history: _historyDirty ? _buildRecentWindow() : state.history,
+      historyCount: _history.length,
     );
     _historyDirty = false;
   }

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -256,18 +257,22 @@ class UpdateRepository {
 
   Future<ReleaseInfo?> _tryFetchLatestManifest() async {
     try {
-      final resp = await _dio.get<dynamic>(
+      final resp = await _dio.get<String>(
         kLatestManifestUrl,
         options: Options(
-          responseType: ResponseType.json,
+          responseType: ResponseType.plain,
           followRedirects: true,
           validateStatus: (code) => code != null && code < 500,
         ),
       );
-      if (resp.statusCode != 200 || resp.data is! Map<String, dynamic>) {
+      if (resp.statusCode != 200 || resp.data == null || resp.data!.isEmpty) {
         return null;
       }
-      final data = resp.data as Map<String, dynamic>;
+      final decoded = jsonDecode(resp.data!);
+      if (decoded is! Map<String, dynamic>) {
+        return null;
+      }
+      final data = decoded;
       final tagName = (data['tag_name'] ?? '').toString().trim();
       if (tagName.isEmpty) return null;
 

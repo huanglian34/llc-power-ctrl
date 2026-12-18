@@ -2213,7 +2213,7 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
         Consumer(
           builder: (_, ref, _) {
             final historyCount = ref.watch(
-              telemetryProvider.select((t) => t.history.length),
+              telemetryProvider.select((t) => t.historyCount),
             );
             return Row(
               children: [

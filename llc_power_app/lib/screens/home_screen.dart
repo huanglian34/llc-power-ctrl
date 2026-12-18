@@ -926,7 +926,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           children: [
                             PulseStatusDot(
                               size: 7,
-                              pulse: conn.connecting || status.connected,
+                              pulse: conn.connecting,
                               color: conn.connecting
                                   ? Colors.amber.shade700
                                   : status.connected

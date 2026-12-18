@@ -102,7 +102,8 @@ void main() {
 
   group('Formulas and Sweep Fitting', () {
     test('calcDacCvFromVout and calcDacCcFromIout stay in 0..2.5V', () {
-      expect(calcDacCvFromVout(79.603), closeTo(0.0, 0.001));
+      // Upper safety clamp is 77.0V -> (79.603 - 77.0) / 16.1323 ≈ 0.1614V
+      expect(calcDacCvFromVout(79.603), closeTo(0.1614, 0.001));
       expect(calcDacCvFromVout(74.95), closeTo(0.2884, 0.001));
       expect(calcDacCvFromVout(39.272), closeTo(2.5, 0.001));
       expect(calcDacCcFromIout(5.0, 100), closeTo(0.4866, 0.01));

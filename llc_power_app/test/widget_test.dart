@@ -16,7 +16,7 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('连接 BLE 设备'), findsOneWidget);
+    expect(find.text('选择 BLE 设备'), findsOneWidget);
     expect(find.text('监控台'), findsOneWidget);
     expect(find.text('校准'), findsOneWidget);
     expect(find.text('调试'), findsOneWidget);
