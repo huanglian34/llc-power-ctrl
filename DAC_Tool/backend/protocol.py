@@ -34,6 +34,8 @@ SYS_ACT_CLEAR_FAULT = 0x01
 SYS_ACT_CAL_ZERO = 0x02
 SYS_ACT_GET_INFO = 0x03
 SYS_ACT_GET_ADC_RAW = 0x04
+SYS_ACT_SAVE_CALIB = 0x05
+SYS_ACT_RESET_CALIB = 0x06
 
 CH9141_NOTIFY_UUID = "0000fff1-0000-1000-8000-00805f9b34fb"
 CH9141_WRITE_UUID = "0000fff2-0000-1000-8000-00805f9b34fb"
@@ -54,11 +56,15 @@ STATE_NAMES: dict[int, str] = {
 }
 
 PARAMS: list[dict[str, Any]] = [
-    {"id": 0x01, "name": "OVP 过压阈值 (mV)", "default": 65000, "unit": "mV"},
+    {"id": 0x01, "name": "OVP 过压阈值 (mV)", "default": 83000, "unit": "mV"},
     {"id": 0x02, "name": "OCP 过流阈值 (mA)", "default": 28000, "unit": "mA"},
     {"id": 0x03, "name": "OTP 过温阈值 (0.1°C)", "default": 850, "unit": "0.1°C"},
     {"id": 0x04, "name": "电流灵敏度 (mV/A)", "default": 100, "unit": "mV/A"},
     {"id": 0x05, "name": "ADC VDDA 标定 (mV)", "default": 3300, "unit": "mV"},
+    {"id": 0x06, "name": "DAC_CV 增益 (x10000)", "default": 10000, "unit": ""},
+    {"id": 0x07, "name": "DAC_CV 零偏 (0.1mV)", "default": 0, "unit": "0.1mV"},
+    {"id": 0x08, "name": "DAC_CC 增益 (x10000)", "default": 10000, "unit": ""},
+    {"id": 0x09, "name": "DAC_CC 零偏 (0.1mV)", "default": 0, "unit": "0.1mV"},
 ]
 
 DEFAULT_CUSTOM_CMDS: list[dict[str, str]] = [

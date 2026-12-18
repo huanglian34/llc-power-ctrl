@@ -1,0 +1,2502 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../core/protocol.dart';
+import '../models/power_models.dart';
+import '../services/power_controller.dart';
+import '../theme/app_theme.dart';
+import '../widgets/dac_control_panel.dart';
+import '../widgets/hold_step_button.dart';
+import '../widgets/live_sparkline.dart';
+
+class DashboardTab extends StatefulWidget {
+  final VoidCallback onOpenCalib;
+  final bool isActive;
+
+  const DashboardTab({
+    super.key,
+    required this.onOpenCalib,
+    this.isActive = true,
+  });
+
+  @override
+  State<DashboardTab> createState() => _DashboardTabState();
+}
+
+class _DashboardTabState extends State<DashboardTab> {
+  static const List<double> _vPresets = [42, 48, 60, 72];
+  static const List<double> _iPresets = [2, 5, 10, 20];
+
+  double _targetV = 48.0;
+  final TextEditingController _vCtrl = TextEditingController(text: '48.00');
+  double _targetI = 5.0;
+  final TextEditingController _iCtrl = TextEditingController(text: '5.00');
+  bool _viAutoSend = false;
+
+  int _fanDuty = 50;
+  bool _fanExpanded = false;
+  int _selectedParamId = kParams.first.id;
+  final TextEditingController _paramCtrl =
+      TextEditingController(text: '${kParams.first.defaultValue}');
+  final TextEditingController _mtuCtrl = TextEditingController(text: '247');
+
+  int _auxIndex = 0; // Desktop aux dock: 0: fan_param, 1: dac, 2: diag
+  int _logMode = 0; // Desktop log: 0=split, 1=raw, 2=event
+  String _rawView = 'HEX'; // HEX | ASCII | BOTH
+  bool _logPaused = false;
+
+  int? _lastSyncedParamVal;
+
+  @override
+  void dispose() {
+    _vCtrl.dispose();
+    _iCtrl.dispose();
+    _paramCtrl.dispose();
+    _mtuCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _exec(Future<void> Function() fn, [String? okMsg]) async {
+    try {
+      await fn();
+      if (mounted && okMsg != null) {
+        showAppToast(context, okMsg);
+      }
+    } catch (e) {
+      if (mounted) {
+        showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
+            isError: true);
+      }
+    }
+  }
+
+  void _selectAll(TextEditingController c) {
+    c.selection = TextSelection(baseOffset: 0, extentOffset: c.text.length);
+  }
+
+  Future<void> _requestPowerToggle(PowerController ctrl, bool turnOn) async {
+    // OFF is always instant for emergency safety
+    if (!turnOn) {
+      HapticFeedback.mediumImpact();
+      await _exec(() => ctrl.setPower(false));
+      return;
+    }
+
+    if (!ctrl.safeOutputGuard) {
+      HapticFeedback.mediumImpact();
+      await _exec(() => ctrl.setPower(true));
+      return;
+    }
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        return AlertDialog(
+          title: Row(
+            children: [
+              Icon(Icons.bolt, color: Colors.amber.shade700, size: 22),
+              const SizedBox(width: 8),
+              const Text('确认开启高压输出？', style: TextStyle(fontSize: 16)),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '当前设定目标：${_targetV.toStringAsFixed(2)} V / 限流 ${_targetI.toStringAsFixed(2)} A',
+                style: kMonoStyle.copyWith(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: cs.primary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '请确认负载接线安全。关闭输出 (OFF) 始终支持一键急停，也可在右上角设置中关闭此确认。',
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF059669),
+                foregroundColor: Colors.white,
+              ),
+              icon: const Icon(Icons.power_settings_new, size: 16),
+              label: const Text('确认开启 ON'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (ok == true && mounted) {
+      HapticFeedback.heavyImpact();
+      await _exec(() => ctrl.setPower(true));
+    }
+  }
+
+  void _applyVout(PowerController ctrl, [double? override]) {
+    final parsed = override ?? double.tryParse(_vCtrl.text);
+    if (parsed == null) {
+      showAppToast(context, '请输入合法的电压数值', isError: true);
+      return;
+    }
+    final clamped =
+        parsed.clamp(ctrl.deviceInfo.voutMinV, ctrl.deviceInfo.voutMaxV);
+    HapticFeedback.lightImpact();
+    setState(() {
+      _targetV = clamped;
+      _vCtrl.text = clamped.toStringAsFixed(2);
+    });
+    _exec(() => ctrl.setVi(vout: clamped));
+  }
+
+  void _applyIout(PowerController ctrl, [double? override]) {
+    final parsed = override ?? double.tryParse(_iCtrl.text);
+    if (parsed == null) {
+      showAppToast(context, '请输入合法的电流数值', isError: true);
+      return;
+    }
+    final clamped = parsed.clamp(0.2, ctrl.deviceInfo.ioutMaxA);
+    HapticFeedback.lightImpact();
+    setState(() {
+      _targetI = clamped;
+      _iCtrl.text = clamped.toStringAsFixed(2);
+    });
+    _exec(() => ctrl.setVi(iout: clamped));
+  }
+
+  void _stepV(PowerController ctrl, double delta) {
+    final cur = double.tryParse(_vCtrl.text) ?? _targetV;
+    final next =
+        (cur + delta).clamp(ctrl.deviceInfo.voutMinV, ctrl.deviceInfo.voutMaxV);
+    setState(() {
+      _targetV = next;
+      _vCtrl.text = next.toStringAsFixed(2);
+    });
+    if (_viAutoSend) {
+      _exec(() => ctrl.setVi(vout: next));
+    }
+  }
+
+  void _stepI(PowerController ctrl, double delta) {
+    final cur = double.tryParse(_iCtrl.text) ?? _targetI;
+    final next = (cur + delta).clamp(0.2, ctrl.deviceInfo.ioutMaxA);
+    setState(() {
+      _targetI = next;
+      _iCtrl.text = next.toStringAsFixed(2);
+    });
+    if (_viAutoSend) {
+      _exec(() => ctrl.setVi(iout: next));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screenW = MediaQuery.sizeOf(context).width;
+    final isDesktop = screenW >= 1024;
+    if (isDesktop) {
+      return _buildDesktopLayout(context);
+    }
+    return _buildMobileLayout(context);
+  }
+
+  // ========================================================================
+  // MOBILE LAYOUT: Sticky Compact Header + 3 Swipeable Sub-Tabs
+  // ========================================================================
+  Widget _buildMobileLayout(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+
+    return DefaultTabController(
+      length: 3,
+      child: Column(
+        children: [
+          // 1. Sticky Compact Instrument Header (ONLY rebuilds on DisplayTelemetry)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+            child: RepaintBoundary(
+              child: Selector<PowerController, (TelemetryData, CommStats)>(
+                selector: (_, c) => (c.displayTelemetry, c.stats),
+                builder: (context, data, _) => _buildMobileStickyHeader(
+                    context, data.$1, data.$2, cs, dark),
+              ),
+            ),
+          ),
+
+          // 2. Pill Sub-Tab Bar (Swipeable)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: Container(
+              height: 38,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: TabBar(
+                indicatorSize: TabBarIndicatorSize.tab,
+                dividerColor: Colors.transparent,
+                indicator: BoxDecoration(
+                  color: cs.primaryContainer,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                labelColor: cs.onPrimaryContainer,
+                unselectedLabelColor: cs.onSurfaceVariant,
+                labelStyle:
+                    const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                unselectedLabelStyle:
+                    const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                tabs: const [
+                  Tab(text: '快捷控压'),
+                  Tab(text: '遥测 & ADC'),
+                  Tab(text: '参数 & 通信'),
+                ],
+              ),
+            ),
+          ),
+
+          // 3. Swipeable Sub-Tab Content
+          Expanded(
+            child: TabBarView(
+              children: [
+                // Sub-Tab 1: Quick V/I & Fan Control (isolated from 4Hz telemetry!)
+                _buildMobileQuickControlTab(context, cs, dark),
+
+                // Sub-Tab 2: Telemetry + 6-Ch ADC + Low-Level DAC
+                _buildMobileTelemetryAdcTab(context, cs, dark),
+
+                // Sub-Tab 3: Params + Stream + BLE MTU + CSV
+                _buildMobileParamsCommTab(context, cs),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileStickyHeader(
+    BuildContext context,
+    TelemetryData tel,
+    CommStats stats,
+    ColorScheme cs,
+    bool dark,
+  ) {
+    final ctrl = context.read<PowerController>();
+    final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
+    final iColor = dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8);
+    final pColor = dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+    final isRunning = tel.isRunning;
+    final hasFault = tel.hasFault;
+    final cardShape = Theme.of(context).cardTheme.shape;
+    final cardRadius = cardShape is RoundedRectangleBorder
+        ? cardShape.borderRadius
+        : BorderRadius.circular(20);
+    final liveBorderColor = hasFault
+        ? const Color(0xFFE11D48)
+        : isRunning
+            ? (dark ? const Color(0xFF34D399) : const Color(0xFF059669))
+            : null;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      decoration: liveBorderColor != null
+          ? BoxDecoration(
+              borderRadius: cardRadius,
+              boxShadow: [
+                BoxShadow(
+                  color: liveBorderColor.withValues(alpha: dark ? 0.28 : 0.18),
+                  blurRadius: 10,
+                  spreadRadius: 0.5,
+                ),
+              ],
+            )
+          : null,
+      child: Card(
+        shape: liveBorderColor != null
+            ? RoundedRectangleBorder(
+                borderRadius: cardRadius,
+                side: BorderSide(color: liveBorderColor, width: 1.6),
+              )
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: Column(
+          children: [
+            // Row 1: VOUT | IOUT | POWER
+            Row(
+              children: [
+                Expanded(
+                  child: _CompactReadout(
+                    label: '实测电压',
+                    value: tel.vout != null
+                        ? tel.vout!.toStringAsFixed(2).padLeft(5, '0')
+                        : '--.--',
+                    unit: 'V',
+                    color: vColor,
+                  ),
+                ),
+                Container(
+                    width: 1,
+                    height: 30,
+                    color: cs.outlineVariant.withValues(alpha: 0.4)),
+                Expanded(
+                  child: _CompactReadout(
+                    label: '实测电流',
+                    value: tel.iout != null
+                        ? tel.iout!.toStringAsFixed(2).padLeft(5, '0')
+                        : '--.--',
+                    unit: 'A',
+                    color: iColor,
+                  ),
+                ),
+                Container(
+                    width: 1,
+                    height: 30,
+                    color: cs.outlineVariant.withValues(alpha: 0.4)),
+                Expanded(
+                  child: _CompactReadout(
+                    label: '实时功率',
+                    value: tel.power != null
+                        ? tel.power!.toStringAsFixed(1).padLeft(5, '0')
+                        : '---.-',
+                    unit: 'W',
+                    color: pColor,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            // Row 2: Status chips + Sticky ON/OFF toggle button
+            Row(
+              children: [
+                // State dot + label
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: tel.hasFault
+                        ? Colors.red.withValues(alpha: 0.15)
+                        : cs.surfaceContainerHighest.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: tel.stateCode == 2
+                              ? Colors.green
+                              : tel.stateCode == 3
+                                  ? Colors.red
+                                  : tel.stateCode == 1
+                                      ? Colors.amber
+                                      : cs.outline,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        tel.hasFault ? tel.faults.join('/') : tel.state,
+                        style: kDisplayNumStyle.copyWith(
+                          fontSize: 14,
+                          letterSpacing: 0.6,
+                          height: 1.0,
+                          color: tel.hasFault ? Colors.red : cs.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 5),
+                // CV/CC chip
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: tel.ccMode
+                        ? Colors.amber.withValues(alpha: 0.18)
+                        : cs.primaryContainer,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    tel.ccMode ? 'CC' : 'CV',
+                    style: kMonoStyle.copyWith(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      color: tel.ccMode
+                          ? Colors.amber.shade800
+                          : cs.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                // Compact temp & fan readout
+                Expanded(
+                  child: Text(
+                    '${tel.ta != null ? '${tel.ta!.toStringAsFixed(0)}°' : '--'} '
+                    '· 风${tel.fan != null ? '${tel.fan}%' : '--'}',
+                    style: kMonoStyle.copyWith(
+                        fontSize: 10, color: cs.onSurfaceVariant),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                // Sticky Master ON/OFF Pill
+                FilledButton.icon(
+                  onPressed: () => _requestPowerToggle(ctrl, !isRunning),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: isRunning
+                        ? const Color(0xFFE11D48)
+                        : const Color(0xFF059669),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    minimumSize: const Size(0, 32),
+                  ),
+                  icon: Icon(
+                    isRunning ? Icons.power_off : Icons.power_settings_new,
+                    size: 15,
+                  ),
+                  label: Text(
+                    isRunning ? '关闭 OFF' : '开启 ON',
+                    style: const TextStyle(
+                        fontSize: 11, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+    );
+  }
+
+  Widget _buildMobileQuickControlTab(
+    BuildContext context,
+    ColorScheme cs,
+    bool dark,
+  ) {
+    final ctrl = context.read<PowerController>();
+    return Selector<PowerController, (DeviceInfo, int)>(
+      selector: (_, c) =>
+          (c.deviceInfo, c.paramValues[kParamIsenseMvPerA] ?? 100),
+      builder: (context, data, _) {
+        final (info, isenseMvPerA) = data;
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+          children: [
+            // Quick actions + auto-send toggle
+            Row(
+              children: [
+                InkWell(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _viAutoSend = !_viAutoSend);
+                  },
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: _viAutoSend
+                          ? cs.primaryContainer
+                          : cs.surfaceContainerHighest.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _viAutoSend
+                              ? Icons.flash_on
+                              : Icons.touch_app_outlined,
+                          size: 14,
+                          color: _viAutoSend
+                              ? cs.onPrimaryContainer
+                              : cs.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _viAutoSend ? '松手即下发: 开' : '松手即下发: 关',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: _viAutoSend
+                                ? cs.onPrimaryContainer
+                                : cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const Spacer(),
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    _exec(() => ctrl.sysAction(kSysActClearFault), '已清故障');
+                  },
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 30),
+                  ),
+                  icon: const Icon(Icons.refresh, size: 14),
+                  label: const Text('清故障', style: TextStyle(fontSize: 11)),
+                ),
+                const SizedBox(width: 6),
+                FilledButton.tonal(
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    _exec(
+                        () => ctrl.sysAction(kSysActCalZero), '空载电流校零完成');
+                  },
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 30),
+                  ),
+                  child: const Text('校零', style: TextStyle(fontSize: 11)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            // VOUT & IOUT Card
+            _buildViControlCard(ctrl, info, isenseMvPerA, cs, dark),
+            const SizedBox(height: 10),
+
+            // Compact Collapsible Fan Control Card (keeps core V/I on 1 screen)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        InkWell(
+                          onTap: () =>
+                              setState(() => _fanExpanded = !_fanExpanded),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.air,
+                                  size: 15, color: Colors.lightBlue),
+                              const SizedBox(width: 5),
+                              const Text('风扇 PWM',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold)),
+                              const SizedBox(width: 6),
+                              Text('$_fanDuty%',
+                                  style: kDisplayNumStyle.copyWith(
+                                      fontSize: 14,
+                                      letterSpacing: 0.4,
+                                      height: 1.0,
+                                      color: cs.primary)),
+                              const SizedBox(width: 2),
+                              Icon(
+                                _fanExpanded
+                                    ? Icons.expand_less
+                                    : Icons.expand_more,
+                                size: 16,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Spacer(),
+                        FilledButton.tonal(
+                          onPressed: () =>
+                              _exec(() => ctrl.setFan(false, 0)),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            minimumSize: const Size(0, 28),
+                          ),
+                          child: const Text('自动', style: TextStyle(fontSize: 11)),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton(
+                          onPressed: () =>
+                              _exec(() => ctrl.setFan(true, _fanDuty)),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            minimumSize: const Size(0, 28),
+                          ),
+                          child: const Text('手动', style: TextStyle(fontSize: 11)),
+                        ),
+                      ],
+                    ),
+                    if (_fanExpanded)
+                      Slider(
+                        min: 0,
+                        max: 100,
+                        divisions: 100,
+                        value: _fanDuty.toDouble(),
+                        onChanged: (v) => setState(() => _fanDuty = v.round()),
+                        onChangeEnd: (v) {
+                          if (_viAutoSend) {
+                            _exec(() => ctrl.setFan(true, v.round()));
+                          }
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildMobileTelemetryAdcTab(
+    BuildContext context,
+    ColorScheme cs,
+    bool dark,
+  ) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+      children: [
+        RepaintBoundary(
+          child: Selector<PowerController, List<HistoryPoint>>(
+            selector: (_, c) => c.history,
+            builder: (_, history, _) => LiveTrendCard(
+              history: history,
+              dark: dark,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        RepaintBoundary(
+          child: Selector<PowerController,
+              (TelemetryData, AdcRawData, DeviceInfo, int)>(
+            selector: (_, c) => (
+              c.telemetry,
+              c.adcRaw,
+              c.deviceInfo,
+              c.paramValues[kParamVddaMv] ?? 3300,
+            ),
+            builder: (context, data, _) => _buildTelemetryAdcCard(
+              context.read<PowerController>(),
+              data.$1,
+              data.$2,
+              data.$3,
+              data.$4,
+              cs,
+              dark,
+              isDesktop: false,
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('底层 DAC 直调 (0 ~ 2.5V)',
+                    style:
+                        TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                DacControlPanel(onOpenCalib: widget.onOpenCalib),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMobileParamsCommTab(BuildContext context, ColorScheme cs) {
+    final ctrl = widget.isActive
+        ? context.watch<PowerController>()
+        : context.read<PowerController>();
+    final liveParamVal = ctrl.paramValues[_selectedParamId];
+    if (liveParamVal != null && liveParamVal != _lastSyncedParamVal) {
+      _lastSyncedParamVal = liveParamVal;
+      _paramCtrl.text = '$liveParamVal';
+    }
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: _buildParamCalibSection(ctrl, cs),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: _buildCommMtuSection(ctrl, ctrl.status, cs),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ========================================================================
+  // DESKTOP LAYOUT (width >= 1024): Full-Viewport 8:4 2-Column Workbench
+  // ========================================================================
+  Widget _buildDesktopLayout(BuildContext context) {
+    final ctrl = widget.isActive
+        ? context.watch<PowerController>()
+        : context.read<PowerController>();
+    final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final liveParamVal = ctrl.paramValues[_selectedParamId];
+    if (liveParamVal != null && liveParamVal != _lastSyncedParamVal) {
+      _lastSyncedParamVal = liveParamVal;
+      _paramCtrl.text = '$liveParamVal';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            flex: 8,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                RepaintBoundary(
+                    child: _buildDesktopKpiRow(ctrl, cs, dark)),
+                const SizedBox(height: 12),
+                RepaintBoundary(
+                  child: _buildTelemetryAdcCard(
+                    ctrl,
+                    ctrl.telemetry,
+                    ctrl.adcRaw,
+                    ctrl.deviceInfo,
+                    ctrl.paramValues[kParamVddaMv] ?? 3300,
+                    cs,
+                    dark,
+                    isDesktop: true,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: RepaintBoundary(
+                    child: _buildDesktopLogPanel(ctrl, cs, dark),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            flex: 4,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildMasterPowerCard(ctrl, dark),
+                const SizedBox(height: 12),
+                _buildViControlCard(
+                  ctrl,
+                  ctrl.deviceInfo,
+                  ctrl.paramValues[kParamIsenseMvPerA] ?? 100,
+                  cs,
+                  dark,
+                ),
+                const SizedBox(height: 12),
+                Expanded(child: _buildDesktopAuxCard(ctrl, cs)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ======================== Shared Widgets ========================
+
+  Widget _buildDesktopKpiRow(
+      PowerController ctrl, ColorScheme cs, bool dark) {
+    final tel = ctrl.displayTelemetry;
+    final info = ctrl.deviceInfo;
+    final stats = ctrl.stats;
+    final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
+    final iColor = dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8);
+    final pColor = dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+
+    final vSpan = (info.voutMaxV - info.voutMinV).clamp(1.0, 1000.0);
+    final vPct = tel.vout != null
+        ? ((tel.vout! - info.voutMinV) / vSpan).clamp(0.0, 1.0)
+        : 0.0;
+    final iPct = tel.iout != null
+        ? (tel.iout! / info.ioutMaxA.clamp(1.0, 1000.0)).clamp(0.0, 1.0)
+        : 0.0;
+
+    final hist = ctrl.history;
+    final recentHist =
+        hist.length > 80 ? hist.sublist(hist.length - 80) : hist;
+    final vSpark = recentHist.map((e) => e.vout).toList(growable: false);
+    final iSpark = recentHist.map((e) => e.iout).toList(growable: false);
+
+    final cards = [
+      _KpiCard(
+        title: '实测输出电压',
+        icon: Icons.bolt,
+        accent: vColor,
+        value: tel.vout != null
+            ? tel.vout!.toStringAsFixed(2).padLeft(5, '0')
+            : '--.--',
+        unit: 'V',
+        sparkline: MiniSparkline(values: vSpark, color: vColor, height: 18),
+        footer: Row(
+          children: [
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: LinearProgressIndicator(
+                  value: vPct,
+                  minHeight: 4,
+                  color: vColor,
+                  backgroundColor: cs.surfaceContainerHighest,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text('设定 ${_targetV.toStringAsFixed(1)}V',
+                style: kMonoStyle.copyWith(
+                    fontSize: 10, color: cs.onSurfaceVariant)),
+          ],
+        ),
+      ),
+      _KpiCard(
+        title: '实测输出电流',
+        icon: Icons.show_chart,
+        accent: iColor,
+        value: tel.iout != null
+            ? tel.iout!.toStringAsFixed(2).padLeft(5, '0')
+            : '--.--',
+        unit: 'A',
+        sparkline: MiniSparkline(values: iSpark, color: iColor, height: 18),
+        footer: Row(
+          children: [
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: LinearProgressIndicator(
+                  value: iPct,
+                  minHeight: 4,
+                  color: iColor,
+                  backgroundColor: cs.surfaceContainerHighest,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text('限流 ${_targetI.toStringAsFixed(1)}A',
+                style: kMonoStyle.copyWith(
+                    fontSize: 10, color: cs.onSurfaceVariant)),
+          ],
+        ),
+      ),
+      _KpiCard(
+        title: '实时输出功率',
+        icon: Icons.speed,
+        accent: pColor,
+        value: tel.power != null
+            ? tel.power!.toStringAsFixed(1).padLeft(5, '0')
+            : '---.-',
+        unit: 'W',
+        footer: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('工作模式',
+                style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: tel.ccMode
+                    ? Colors.amber.withValues(alpha: 0.18)
+                    : cs.primaryContainer,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                tel.ccMode ? 'CC 限流' : 'CV 恒压',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  color: tel.ccMode
+                      ? Colors.amber.shade800
+                      : cs.onPrimaryContainer,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      Builder(
+        builder: (context) {
+          final cardShape = Theme.of(context).cardTheme.shape;
+          final cardRadius = cardShape is RoundedRectangleBorder
+              ? cardShape.borderRadius
+              : BorderRadius.circular(20);
+          final statusBorder = tel.hasFault
+              ? const Color(0xFFE11D48)
+              : tel.isRunning
+                  ? (dark ? const Color(0xFF34D399) : const Color(0xFF059669))
+                  : null;
+          return Card(
+            shape: statusBorder != null
+                ? RoundedRectangleBorder(
+                    borderRadius: cardRadius,
+                    side: BorderSide(color: statusBorder, width: 1.6),
+                  )
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('电源运行状态',
+                          style: TextStyle(
+                              fontSize: 11, color: cs.onSurfaceVariant)),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: tel.hasFault
+                          ? Colors.red.withValues(alpha: 0.15)
+                          : Colors.green.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      tel.hasFault ? tel.faults.join('/') : '系统正常',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: tel.hasFault
+                            ? Colors.red.shade600
+                            : Colors.green.shade700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  Container(
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: tel.stateCode == 2
+                          ? Colors.green
+                          : tel.stateCode == 3
+                              ? Colors.red
+                              : tel.stateCode == 1
+                                  ? Colors.amber
+                                  : cs.outline,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      tel.state,
+                      overflow: TextOverflow.ellipsis,
+                      style: kDisplayNumStyle.copyWith(
+                          fontSize: 26, letterSpacing: 0.8, height: 1.0),
+                    ),
+                  ),
+                ],
+              ),
+              Text(
+                '帧计数 RX ${stats.rxCount} · CRC错 ${stats.crcErrors}',
+                style: kMonoStyle.copyWith(
+                    fontSize: 10, color: cs.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+      );
+      },
+      ),
+    ];
+
+    return SizedBox(
+      height: 126,
+      child: Row(
+        children: [
+          for (var i = 0; i < cards.length; i++) ...[
+            if (i > 0) const SizedBox(width: 10),
+            Expanded(child: cards[i]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMasterPowerCard(PowerController ctrl, bool dark) {
+    final tel = ctrl.telemetry;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                const Text('主输出控制',
+                    style:
+                        TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                FilledButton.tonalIcon(
+                  onPressed: () =>
+                      _exec(() => ctrl.sysAction(kSysActClearFault), '已清故障'),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 30),
+                  ),
+                  icon: const Icon(Icons.refresh, size: 14),
+                  label: const Text('清故障', style: TextStyle(fontSize: 11)),
+                ),
+                const SizedBox(width: 6),
+                FilledButton.tonal(
+                  onPressed: () =>
+                      _exec(() => ctrl.sysAction(kSysActCalZero), '空载电流校零完成'),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 30),
+                  ),
+                  child: const Text('电流校零', style: TextStyle(fontSize: 11)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => _requestPowerToggle(ctrl, true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: tel.isRunning
+                          ? const Color(0xFF059669)
+                          : Colors.green.withValues(alpha: 0.16),
+                      foregroundColor: tel.isRunning
+                          ? Colors.white
+                          : (dark
+                              ? Colors.green.shade300
+                              : Colors.green.shade800),
+                      minimumSize: const Size(0, 40),
+                    ),
+                    icon: const Icon(Icons.power_settings_new, size: 17),
+                    label: const Text('开启输出 ON',
+                        style: TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => _requestPowerToggle(ctrl, false),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: !tel.isRunning
+                          ? const Color(0xFFE11D48)
+                          : Colors.red.withValues(alpha: 0.16),
+                      foregroundColor: !tel.isRunning
+                          ? Colors.white
+                          : (dark ? Colors.red.shade300 : Colors.red.shade700),
+                      minimumSize: const Size(0, 40),
+                    ),
+                    icon: const Icon(Icons.power_off, size: 17),
+                    label: const Text('关闭输出 OFF',
+                        style: TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildViControlCard(
+    PowerController ctrl,
+    DeviceInfo info,
+    int isenseMvPerA,
+    ColorScheme cs,
+    bool dark,
+  ) {
+    final previewV = double.tryParse(_vCtrl.text) ?? _targetV;
+    final previewI = double.tryParse(_iCtrl.text) ?? _targetI;
+    final calcCv = calcDacCvFromVout(
+      previewV,
+      voutMinV: info.voutMinV,
+      voutMaxV: info.voutMaxV,
+    );
+    final calcCc = calcDacCcFromIout(previewI, isenseMvPerA);
+    final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
+    final iColor = dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // VOUT
+            Row(
+              children: [
+                const Text('目标电压 (VOUT)',
+                    style:
+                        TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                for (final v in _vPresets)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: InkWell(
+                      onTap: () => _applyVout(ctrl, v),
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text('${v.toInt()}V',
+                            style: kMonoStyle.copyWith(fontSize: 11)),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                activeTrackColor: vColor,
+                thumbColor: vColor,
+                trackHeight: 4,
+              ),
+              child: Slider(
+                min: info.voutMinV,
+                max: info.voutMaxV,
+                value: _targetV.clamp(info.voutMinV, info.voutMaxV),
+                onChanged: (v) {
+                  setState(() {
+                    _targetV = v;
+                    _vCtrl.text = v.toStringAsFixed(2);
+                  });
+                },
+                onChangeEnd: (v) {
+                  if (_viAutoSend) _applyVout(ctrl, v);
+                },
+              ),
+            ),
+            Row(
+              children: [
+                HoldStepButton(
+                  icon: Icons.remove,
+                  tooltip: '-0.1V (长按连续步进)',
+                  onStep: () => _stepV(ctrl, -0.1),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: TextField(
+                    controller: _vCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    textAlign: TextAlign.center,
+                    style: kDisplayNumStyle.copyWith(
+                        fontSize: 20, letterSpacing: 0.6),
+                    onTap: () => _selectAll(_vCtrl),
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _applyVout(ctrl),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                HoldStepButton(
+                  icon: Icons.add,
+                  tooltip: '+0.1V (长按连续步进)',
+                  onStep: () => _stepV(ctrl, 0.1),
+                ),
+                const SizedBox(width: 6),
+                FilledButton(
+                  onPressed: () => _applyVout(ctrl),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    minimumSize: const Size(0, 34),
+                  ),
+                  child: const Text('下发', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Selector<PowerController, (double?, int?, int)>(
+              selector: (_, c) => (
+                c.telemetry.dacCv,
+                c.adcRaw.dacCv,
+                c.paramValues[kParamVddaMv] ?? 3300,
+              ),
+              builder: (_, data, _) {
+                final (dacCv, adcCvRaw, vddaMv) = data;
+                final adcV = adcCvRaw != null
+                    ? (adcCvRaw * vddaMv) / 4095000.0
+                    : null;
+                return Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '计算: ${calcCv.toStringAsFixed(4)}V',
+                      style: kMonoStyle.copyWith(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: vColor),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: cs.primaryContainer.withValues(alpha: 0.65),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        adcV != null
+                            ? '回采: ${adcV.toStringAsFixed(3)}V'
+                            : '回采: -.---V',
+                        style: kMonoStyle.copyWith(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onPrimaryContainer,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      dacCv != null
+                          ? '当前: ${dacCv.toStringAsFixed(3)}V'
+                          : '当前: -.---V',
+                      style: kMonoStyle.copyWith(
+                          fontSize: 11, color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                );
+              },
+            ),
+
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: Divider(height: 1),
+            ),
+
+            // IOUT
+            Row(
+              children: [
+                const Text('限流电流 (IOUT)',
+                    style:
+                        TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                for (final i in _iPresets)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: InkWell(
+                      onTap: () => _applyIout(ctrl, i),
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text('${i.toInt()}A',
+                            style: kMonoStyle.copyWith(fontSize: 11)),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                activeTrackColor: iColor,
+                thumbColor: iColor,
+                trackHeight: 4,
+              ),
+              child: Slider(
+                min: 0.2,
+                max: info.ioutMaxA,
+                value: _targetI.clamp(0.2, info.ioutMaxA),
+                onChanged: (v) {
+                  setState(() {
+                    _targetI = v;
+                    _iCtrl.text = v.toStringAsFixed(2);
+                  });
+                },
+                onChangeEnd: (v) {
+                  if (_viAutoSend) _applyIout(ctrl, v);
+                },
+              ),
+            ),
+            Row(
+              children: [
+                HoldStepButton(
+                  icon: Icons.remove,
+                  tooltip: '-0.5A (长按连续步进)',
+                  onStep: () => _stepI(ctrl, -0.5),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: TextField(
+                    controller: _iCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    textAlign: TextAlign.center,
+                    style: kDisplayNumStyle.copyWith(
+                        fontSize: 20, letterSpacing: 0.6),
+                    onTap: () => _selectAll(_iCtrl),
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _applyIout(ctrl),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                HoldStepButton(
+                  icon: Icons.add,
+                  tooltip: '+0.5A (长按连续步进)',
+                  onStep: () => _stepI(ctrl, 0.5),
+                ),
+                const SizedBox(width: 6),
+                FilledButton(
+                  onPressed: () => _applyIout(ctrl),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    minimumSize: const Size(0, 34),
+                  ),
+                  child: const Text('下发', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Selector<PowerController, (double?, int?, int)>(
+              selector: (_, c) => (
+                c.telemetry.dacCc,
+                c.adcRaw.dacCc,
+                c.paramValues[kParamVddaMv] ?? 3300,
+              ),
+              builder: (_, data, _) {
+                final (dacCc, adcCcRaw, vddaMv) = data;
+                final adcV = adcCcRaw != null
+                    ? (adcCcRaw * vddaMv) / 4095000.0
+                    : null;
+                return Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '计算: ${calcCc.toStringAsFixed(4)}V',
+                      style: kMonoStyle.copyWith(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: iColor),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: cs.primaryContainer.withValues(alpha: 0.65),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        adcV != null
+                            ? '回采: ${adcV.toStringAsFixed(3)}V'
+                            : '回采: -.---V',
+                        style: kMonoStyle.copyWith(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onPrimaryContainer,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      dacCc != null
+                          ? '当前: ${dacCc.toStringAsFixed(3)}V'
+                          : '当前: -.---V',
+                      style: kMonoStyle.copyWith(
+                          fontSize: 11, color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDesktopAuxCard(PowerController ctrl, ColorScheme cs) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SegmentedButton<int>(
+              showSelectedIcon: false,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              segments: const [
+                ButtonSegment(
+                    value: 0,
+                    label: Text('风扇/标定', style: TextStyle(fontSize: 11))),
+                ButtonSegment(
+                    value: 1,
+                    label: Text('底层 DAC', style: TextStyle(fontSize: 11))),
+                ButtonSegment(
+                    value: 2,
+                    label: Text('通信/MTU', style: TextStyle(fontSize: 11))),
+              ],
+              selected: {_auxIndex},
+              onSelectionChanged: (s) => setState(() => _auxIndex = s.first),
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_auxIndex == 0) _buildFanAndParamSection(ctrl, cs),
+                    if (_auxIndex == 1)
+                      DacControlPanel(onOpenCalib: widget.onOpenCalib),
+                    if (_auxIndex == 2)
+                      _buildCommMtuSection(ctrl, ctrl.status, cs),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTelemetryAdcCard(
+    PowerController ctrl,
+    TelemetryData tel,
+    AdcRawData adc,
+    DeviceInfo info,
+    int vddaMv,
+    ColorScheme cs,
+    bool dark, {
+    required bool isDesktop,
+  }) {
+    final liveDcvMv = adc.dacCv != null
+        ? ((adc.dacCv! * vddaMv) / 4095.0).round()
+        : info.dcvMv;
+    final liveDccMv = adc.dacCc != null
+        ? ((adc.dacCc! * vddaMv) / 4095.0).round()
+        : info.dccMv;
+    final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
+
+    final hwTiles = [
+      _MiniInfoTile(
+        label: '温度 TA / TB',
+        icon: Icons.thermostat,
+        iconColor: Colors.redAccent,
+        value:
+            '${tel.ta != null ? '${tel.ta!.toStringAsFixed(1)}°' : '--'} / '
+            '${tel.tb != null ? '${tel.tb!.toStringAsFixed(1)}°' : '--'}',
+      ),
+      _MiniInfoTile(
+        label: '风扇 PWM',
+        icon: Icons.air,
+        iconColor: Colors.lightBlue,
+        value:
+            '${tel.fan != null ? '${tel.fan}%' : '--%'} (${tel.fanManual ? '手动' : '自动'})',
+      ),
+      _MiniInfoTile(
+        label: 'DAC_CV / CC 设定',
+        icon: Icons.tune,
+        iconColor: vColor,
+        value:
+            '${tel.dacCv?.toStringAsFixed(3) ?? '-.---'} / ${tel.dacCc?.toStringAsFixed(3) ?? '-.---'}V',
+      ),
+      _MiniInfoTile(
+        label: 'ADC 回采 CV / CC',
+        icon: Icons.memory,
+        iconColor: cs.primary,
+        value: '$liveDcvMv / $liveDccMv mV',
+      ),
+    ];
+
+    final adcTiles = [
+      _AdcTile('CH0 VOUT', 'PA4', adc.vout, vddaMv),
+      _AdcTile('CH1 DAC_CV', 'PA5', adc.dacCv, vddaMv),
+      _AdcTile('CH2 IOUT', 'PA6', adc.iout, vddaMv),
+      _AdcTile('CH3 DAC_CC', 'PA7', adc.dacCc, vddaMv),
+      _AdcTile('CH4 TEMP_A', 'PB0', adc.tempA, vddaMv),
+      _AdcTile('CH5 TEMP_B', 'PB1', adc.tempB, vddaMv),
+    ];
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text('详细遥测与 12-bit 原始 ADC (0x85)',
+                    style:
+                        TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                const Spacer(),
+                if (isDesktop) ...[
+                  Text(
+                    '量程 ${info.voutMinV.toStringAsFixed(2)}~${info.voutMaxV.toStringAsFixed(2)}V · '
+                    '${info.ioutMaxA.toStringAsFixed(1)}A · I0=${info.izero}',
+                    style: kMonoStyle.copyWith(
+                        fontSize: 11, color: cs.onSurfaceVariant),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                FilledButton.tonal(
+                  onPressed: () =>
+                      _exec(() => ctrl.sysAction(kSysActGetAdcRaw)),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 28),
+                  ),
+                  child: const Text('读 ADC', style: TextStyle(fontSize: 11)),
+                ),
+              ],
+            ),
+            if (!isDesktop) ...[
+              const SizedBox(height: 4),
+              Text(
+                '量程 ${info.voutMinV.toStringAsFixed(2)}~${info.voutMaxV.toStringAsFixed(2)}V · '
+                '${info.ioutMaxA.toStringAsFixed(1)}A · I0=${info.izero}',
+                style: kMonoStyle.copyWith(
+                    fontSize: 11, color: cs.onSurfaceVariant),
+              ),
+            ],
+            const SizedBox(height: 10),
+            if (isDesktop) ...[
+              Row(
+                children: [
+                  for (var i = 0; i < hwTiles.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    Expanded(child: hwTiles[i]),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  for (var i = 0; i < adcTiles.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    Expanded(child: adcTiles[i]),
+                  ],
+                ],
+              ),
+            ] else ...[
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 2.35,
+                children: hwTiles,
+              ),
+              const SizedBox(height: 8),
+              GridView.count(
+                crossAxisCount: 3,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 1.55,
+                children: adcTiles,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDesktopLogPanel(
+      PowerController ctrl, ColorScheme cs, bool dark) {
+    final stats = ctrl.stats;
+    final body = _logMode == 0
+        ? Row(
+            children: [
+              Expanded(
+                flex: 7,
+                child: _LogBox(
+                  title: '串口 / BLE 原始收发 (Raw TX / RX)',
+                  badge: 'TX ${stats.txCount} · RX ${stats.rxCount}',
+                  child: _buildRawLogList(ctrl.rawLogs, cs, dark),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 5,
+                child: _LogBox(
+                  title: '系统事件 (ACK / 诊断)',
+                  badge: 'CRC_ERR ${stats.crcErrors}',
+                  child: _buildEventLogList(ctrl.logs, cs, dark),
+                ),
+              ),
+            ],
+          )
+        : _logMode == 1
+            ? _LogBox(
+                title: '串口 / BLE 原始收发 (Raw TX / RX)',
+                badge: 'TX ${stats.txCount} · RX ${stats.rxCount}',
+                child: _buildRawLogList(ctrl.rawLogs, cs, dark),
+              )
+            : _LogBox(
+                title: '系统事件 (ACK / 诊断)',
+                badge: 'CRC_ERR ${stats.crcErrors}',
+                child: _buildEventLogList(ctrl.logs, cs, dark),
+              );
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('通信与事件日志',
+                    style:
+                        TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  style:
+                      const ButtonStyle(visualDensity: VisualDensity.compact),
+                  segments: const [
+                    ButtonSegment(
+                        value: 0,
+                        label: Text('分栏同显', style: TextStyle(fontSize: 11))),
+                    ButtonSegment(
+                        value: 1,
+                        label: Text('原始收发', style: TextStyle(fontSize: 11))),
+                    ButtonSegment(
+                        value: 2,
+                        label: Text('系统事件', style: TextStyle(fontSize: 11))),
+                  ],
+                  selected: {_logMode},
+                  onSelectionChanged: (s) =>
+                      setState(() => _logMode = s.first),
+                ),
+                if (_logMode != 2)
+                  ChoiceChip(
+                    label: Text(_rawView == 'BOTH' ? 'Hex+Asc' : _rawView,
+                        style: const TextStyle(fontSize: 11)),
+                    selected: true,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) {
+                      setState(() {
+                        _rawView = _rawView == 'HEX'
+                            ? 'ASCII'
+                            : (_rawView == 'ASCII' ? 'BOTH' : 'HEX');
+                      });
+                    },
+                  ),
+                Text(
+                  'TX ${stats.txBytes}B · RX ${stats.rxBytes}B',
+                  style: kMonoStyle.copyWith(
+                      fontSize: 11, color: cs.onSurfaceVariant),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: _logPaused ? '继续' : '暂停',
+                  icon: Icon(_logPaused ? Icons.play_arrow : Icons.pause,
+                      size: 17),
+                  onPressed: () => setState(() => _logPaused = !_logPaused),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '清空',
+                  icon: const Icon(Icons.delete_outline, size: 17),
+                  onPressed: () {
+                    if (_logMode == 1) {
+                      ctrl.clearLogs('raw');
+                    } else if (_logMode == 2) {
+                      ctrl.clearLogs('main');
+                    } else {
+                      ctrl.clearLogs('raw');
+                      ctrl.clearLogs('main');
+                    }
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Expanded(child: body),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFanAndParamSection(PowerController ctrl, ColorScheme cs) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('风扇占空比 (25 kHz PWM)',
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+            Text('$_fanDuty%',
+                style: kMonoStyle.copyWith(
+                    fontWeight: FontWeight.bold, color: cs.primary)),
+          ],
+        ),
+        Slider(
+          min: 0,
+          max: 100,
+          divisions: 100,
+          value: _fanDuty.toDouble(),
+          onChanged: (v) => setState(() => _fanDuty = v.round()),
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.tonal(
+                onPressed: () => _exec(() => ctrl.setFan(false, 0)),
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 34)),
+                child: const Text('自动温控', style: TextStyle(fontSize: 12)),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: FilledButton(
+                onPressed: () => _exec(() => ctrl.setFan(true, _fanDuty)),
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 34)),
+                child: Text('设手动 $_fanDuty%',
+                    style: const TextStyle(fontSize: 12)),
+              ),
+            ),
+          ],
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 10),
+          child: Divider(height: 1),
+        ),
+        _buildParamCalibSection(ctrl, cs),
+      ],
+    );
+  }
+
+  Widget _buildParamCalibSection(PowerController ctrl, ColorScheme cs) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('在线参数标定',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<int>(
+          initialValue: _selectedParamId,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          ),
+          items: kParams
+              .map((p) => DropdownMenuItem<int>(
+                    value: p.id,
+                    child: Text(
+                      '[0x${p.id.toRadixString(16).padLeft(2, '0').toUpperCase()}] ${p.name}',
+                      style: const TextStyle(fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ))
+              .toList(),
+          onChanged: (pid) {
+            if (pid == null) return;
+            final def = kParams.firstWhere((e) => e.id == pid);
+            final cached = ctrl.paramValues[pid] ?? def.defaultValue;
+            setState(() {
+              _selectedParamId = pid;
+              _lastSyncedParamVal = cached;
+              _paramCtrl.text = '$cached';
+            });
+          },
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _paramCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                    signed: true, decimal: false),
+                textAlign: TextAlign.right,
+                onTap: () => _selectAll(_paramCtrl),
+                style: kMonoStyle.copyWith(
+                    fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
+            const SizedBox(width: 6),
+            FilledButton.tonal(
+              onPressed: () => _exec(() => ctrl.paramGet(_selectedParamId)),
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: const Size(0, 34),
+              ),
+              child: const Text('读取', style: TextStyle(fontSize: 12)),
+            ),
+            const SizedBox(width: 6),
+            FilledButton(
+              onPressed: () {
+                final v = int.tryParse(_paramCtrl.text.trim());
+                if (v == null) {
+                  showAppToast(context, '请输入整数参数值', isError: true);
+                  return;
+                }
+                _exec(() => ctrl.paramSet(_selectedParamId, v), '参数已写入');
+              },
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: const Size(0, 34),
+              ),
+              child: const Text('写入', style: TextStyle(fontSize: 12)),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCommMtuSection(
+      PowerController ctrl, ConnectionStatus status, ColorScheme cs) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('通信周期与 BLE MTU',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 6),
+        Text('自动遥测推送周期 (CMD 0x07)',
+            style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            for (final item in const [
+              (100, '100ms'),
+              (250, '250ms'),
+              (500, '500ms'),
+              (0, '停止'),
+            ])
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: FilledButton.tonal(
+                    onPressed: () => _exec(() => ctrl.setStream(item.$1)),
+                    style: FilledButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(0, 30),
+                    ),
+                    child: Text(item.$2, style: const TextStyle(fontSize: 11)),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('BLE MTU 管理',
+                      style:
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  FilledButton.tonal(
+                    onPressed: () => _exec(() async {
+                      final res = await ctrl.readBleMtu();
+                      _mtuCtrl.text = '${res['ble_mtu']}';
+                      if (mounted) {
+                        showAppToast(context,
+                            '设备 MTU=${res['ble_mtu']}B，最大载荷=${res['ble_max_payload']}B');
+                      }
+                    }),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      minimumSize: const Size(0, 26),
+                    ),
+                    child: const Text('读取 MTU', style: TextStyle(fontSize: 11)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: _MtuStatTile(
+                      label: 'ATT_MTU',
+                      value: status.connected && status.bleMtu != null
+                          ? '${status.bleMtu} B'
+                          : '--',
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: _MtuStatTile(
+                      label: '最大载荷',
+                      value: status.connected
+                          ? '${status.bleMaxPayload} B'
+                          : '--',
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: _MtuStatTile(
+                      label: '发送分片',
+                      value: status.connected ? '${status.bleTxChunk} B' : '--',
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () {
+                        _mtuCtrl.text = '23';
+                        _exec(() async {
+                          final res = await ctrl.negotiateBleMtu(23);
+                          if (mounted) {
+                            showAppToast(context,
+                                '已切换兼容模式：发送分片 ${res['ble_tx_chunk']}B');
+                          }
+                        });
+                      },
+                      style: OutlinedButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(0, 30)),
+                      child: const Text('23B 兼容',
+                          style: TextStyle(fontSize: 11)),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: FilledButton.tonal(
+                      onPressed: () => _exec(() async {
+                        final res = await ctrl.negotiateBleMtu(null);
+                        _mtuCtrl.text = '${res['ble_mtu']}';
+                        if (mounted) {
+                          showAppToast(context,
+                              '已启用最大 MTU=${res['ble_mtu']}B (分片 ${res['ble_tx_chunk']}B)');
+                        }
+                      }),
+                      style: FilledButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(0, 30)),
+                      child: const Text('自动协商最大',
+                          style: TextStyle(fontSize: 11)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _mtuCtrl,
+                      keyboardType: TextInputType.number,
+                      textAlign: TextAlign.right,
+                      onTap: () => _selectAll(_mtuCtrl),
+                      style: kMonoStyle.copyWith(
+                          fontSize: 12, fontWeight: FontWeight.w600),
+                      decoration: const InputDecoration(hintText: '23~517'),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  FilledButton(
+                    onPressed: () {
+                      final v = int.tryParse(_mtuCtrl.text.trim());
+                      if (v == null || v < 23 || v > 517) {
+                        showAppToast(context, '请输入 23 ~ 517 之间的 ATT_MTU',
+                            isError: true);
+                        return;
+                      }
+                      _exec(() async {
+                        final res = await ctrl.negotiateBleMtu(v);
+                        if (mounted) {
+                          final clamped = res['clamped'] == true;
+                          showAppToast(
+                            context,
+                            clamped
+                                ? '设备上限 ${res['ble_mtu']}B，已按 ${res['ble_tx_chunk']}B 分片'
+                                : 'MTU=${res['ble_mtu']}B，发送分片=${res['ble_tx_chunk']}B',
+                          );
+                        }
+                      });
+                    },
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      minimumSize: const Size(0, 32),
+                    ),
+                    child: const Text('协商/应用', style: TextStyle(fontSize: 11)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: ctrl.history.isEmpty
+                    ? null
+                    : () => _exec(() async {
+                        final path = await ctrl.shareCsv(
+                            'llc_telemetry.csv', ctrl.exportHistoryCsv());
+                        if (mounted) showAppToast(context, '已导出 CSV: $path');
+                      }),
+                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 32)),
+                icon: const Icon(Icons.download, size: 15),
+                label: Text('导出遥测 CSV (${ctrl.history.length})',
+                    style: const TextStyle(fontSize: 11)),
+              ),
+            ),
+            const SizedBox(width: 6),
+            IconButton.outlined(
+              onPressed: ctrl.history.isEmpty ? null : ctrl.clearHistory,
+              visualDensity: VisualDensity.compact,
+              tooltip: '清空历史曲线数据',
+              icon: const Icon(Icons.delete_outline, size: 16),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRawLogList(
+      List<RawLogEntry> items, ColorScheme cs, bool dark) {
+    if (items.isEmpty) {
+      return Center(
+        child: Text('等待串口/蓝牙收发数据...',
+            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+      );
+    }
+    final display = items.reversed.toList();
+    return ListView.builder(
+      reverse: true,
+      itemCount: display.length,
+      itemBuilder: (context, idx) {
+        final item = display[idx];
+        final body = _rawView == 'HEX'
+            ? item.hex
+            : (_rawView == 'ASCII'
+                ? item.ascii
+                : '${item.hex}  |  ${item.ascii}');
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 3),
+          child: Text.rich(
+            TextSpan(
+              style: kMonoStyle.copyWith(fontSize: 11, height: 1.35),
+              children: [
+                TextSpan(
+                  text: '[${item.ts}] ',
+                  style: TextStyle(color: cs.onSurfaceVariant),
+                ),
+                TextSpan(
+                  text: '${item.dir}(${item.len}B): $body',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w500,
+                    color: item.dir == 'TX'
+                        ? (dark ? Colors.lightBlue.shade300 : Colors.blue.shade700)
+                        : (dark ? Colors.green.shade300 : Colors.green.shade700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildEventLogList(List<LogEntry> items, ColorScheme cs, bool dark) {
+    if (items.isEmpty) {
+      return Center(
+        child: Text('暂无系统事件...',
+            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+      );
+    }
+    final display = items.reversed.toList();
+    return ListView.builder(
+      reverse: true,
+      itemCount: display.length,
+      itemBuilder: (context, idx) {
+        final item = display[idx];
+        final Color c;
+        switch (item.level) {
+          case LogLevel.ok:
+            c = dark ? Colors.green.shade300 : Colors.green.shade700;
+          case LogLevel.err:
+            c = dark ? Colors.red.shade300 : Colors.red.shade600;
+          case LogLevel.warn:
+            c = dark ? Colors.amber.shade300 : Colors.amber.shade800;
+          case LogLevel.info:
+            c = cs.onSurface;
+        }
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 3),
+          child: Text.rich(
+            TextSpan(
+              style: kMonoStyle.copyWith(fontSize: 11, height: 1.35),
+              children: [
+                TextSpan(
+                  text: '[${item.ts}] ',
+                  style: TextStyle(color: cs.onSurfaceVariant),
+                ),
+                TextSpan(text: item.msg, style: TextStyle(color: c)),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _CompactReadout extends StatelessWidget {
+  final String label;
+  final String value;
+  final String unit;
+  final Color color;
+
+  const _CompactReadout({
+    required this.label,
+    required this.value,
+    required this.unit,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label,
+            style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
+        const SizedBox(height: 2),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Text(
+              value,
+              style: kDisplayNumStyle.copyWith(
+                fontSize: 28,
+                letterSpacing: 0.6,
+                color: color,
+                height: 0.95,
+              ),
+            ),
+            const SizedBox(width: 2),
+            Text(
+              unit,
+              style: kMonoStyle.copyWith(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _LogBox extends StatelessWidget {
+  final String title;
+  final String badge;
+  final Widget child;
+
+  const _LogBox({
+    required this.title,
+    required this.badge,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(title,
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: cs.onSurfaceVariant)),
+              Text(badge,
+                  style: kMonoStyle.copyWith(
+                      fontSize: 10, color: cs.onSurfaceVariant)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Expanded(child: child),
+        ],
+      ),
+    );
+  }
+}
+
+class _KpiCard extends StatelessWidget {
+  final String title;
+  final IconData icon;
+  final Color accent;
+  final String value;
+  final String unit;
+  final Widget? sparkline;
+  final Widget footer;
+
+  const _KpiCard({
+    required this.title,
+    required this.icon,
+    required this.accent,
+    required this.value,
+    required this.unit,
+    this.sparkline,
+    required this.footer,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(title,
+                    style:
+                        TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+                Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(icon, size: 13, color: accent),
+                ),
+              ],
+            ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  value,
+                  style: kDisplayNumStyle.copyWith(
+                    fontSize: 30,
+                    letterSpacing: 0.4,
+                    color: accent,
+                    height: 1.0,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  unit,
+                  style: kMonoStyle.copyWith(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+            ?sparkline,
+            footer,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniInfoTile extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final Color iconColor;
+  final String value;
+
+  const _MiniInfoTile({
+    required this.label,
+    required this.icon,
+    required this.iconColor,
+    required this.value,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 13, color: iconColor),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            style: kMonoStyle.copyWith(
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdcTile extends StatelessWidget {
+  final String name;
+  final String pin;
+  final int? raw;
+  final int vddaMv;
+
+  const _AdcTile(this.name, this.pin, this.raw, this.vddaMv);
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final mv = raw != null ? ((raw! * vddaMv) / 4095.0).round() : null;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  name,
+                  style: TextStyle(fontSize: 9, color: cs.onSurfaceVariant),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text(pin,
+                  style: kMonoStyle.copyWith(
+                      fontSize: 9, color: cs.onSurfaceVariant)),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            raw != null ? '$raw' : '----',
+            style: kDisplayNumStyle.copyWith(
+                fontSize: 18, letterSpacing: 0.5, height: 1.0),
+          ),
+          Text(
+            mv != null ? '$mv mV' : '-- mV',
+            style:
+                kMonoStyle.copyWith(fontSize: 10, color: cs.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MtuStatTile extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _MtuStatTile({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 6),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        children: [
+          Text(label,
+              style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
+          const SizedBox(height: 2),
+          Text(value,
+              style: kMonoStyle.copyWith(
+                  fontSize: 11, fontWeight: FontWeight.bold)),
+        ],
+      ),
+    );
+  }
+}

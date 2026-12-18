@@ -1,0 +1,254 @@
+build:
+  generated-by: csolution version 2.13.0+p3-g40b6564e
+  solution: ../../../DAC.csolution.yml
+  project: ../../../DAC.cproject.yml
+  context: DAC+DAC
+  compiler: AC6@6.24.0
+  device: STMicroelectronics::STM32F103C6
+  device-pack: Keil::STM32F1xx_DFP@2.4.1
+  device-books:
+    - name: ${CMSIS_PACK_ROOT}/Keil/STM32F1xx_DFP/2.4.1/Documents/CD00210843.pdf
+      title: STM32F103x4 STM32F103x6 Data Sheet
+    - name: ${CMSIS_PACK_ROOT}/Keil/STM32F1xx_DFP/2.4.1/Documents/CD00171190.pdf
+      title: STM32F101xx, STM32F102xx, STM32F103xx, STM32F105xx, STM32F107xx Reference Manual
+    - name: ${CMSIS_PACK_ROOT}/Keil/STM32F1xx_DFP/2.4.1/Documents/dui0552a_cortex_m3_dgug.pdf
+      title: Cortex-M3 Generic User Guide
+  dbgconf:
+    - file: ../../../.cmsis/DAC+DAC.dbgconf
+      version: 1.0.0
+  processor:
+    endian: little
+    fpu: off
+    core: Cortex-M3
+  packs:
+    - pack: ARM::CMSIS@6.1.0
+      path: ${CMSIS_PACK_ROOT}/ARM/CMSIS/6.1.0
+    - pack: Keil::STM32F1xx_DFP@2.4.1
+      path: ${CMSIS_PACK_ROOT}/Keil/STM32F1xx_DFP/2.4.1
+  optimize: debug
+  debug: on
+  misc:
+    ASM:
+      - -masm=auto
+    C:
+      - -std=c99
+      - -flto
+      - -fno-rtti
+      - -funsigned-char
+      - -fshort-enums
+      - -fshort-wchar
+      - -ffunction-sections
+      - -Wno-packed
+      - -Wno-missing-variable-declarations
+      - -Wno-missing-prototypes
+      - -Wno-missing-noreturn
+      - -Wno-sign-conversion
+      - -Wno-nonportable-include-path
+      - -Wno-reserved-id-macro
+      - -Wno-unused-macros
+      - -Wno-documentation-unknown-command
+      - -Wno-documentation
+      - -Wno-license-management
+      - -Wno-parentheses-equality
+    CPP:
+      - -xc++
+      - -std=c++11
+      - -fno-exceptions
+      - -flto
+      - -fno-rtti
+      - -funsigned-char
+      - -fshort-enums
+      - -fshort-wchar
+      - -ffunction-sections
+      - -Wno-packed
+      - -Wno-missing-variable-declarations
+      - -Wno-missing-prototypes
+      - -Wno-missing-noreturn
+      - -Wno-sign-conversion
+      - -Wno-nonportable-include-path
+      - -Wno-reserved-id-macro
+      - -Wno-unused-macros
+      - -Wno-documentation-unknown-command
+      - -Wno-documentation
+      - -Wno-license-management
+      - -Wno-parentheses-equality
+    Link:
+      - --library_type=microlib
+      - --map
+      - --load_addr_map_info
+      - --xref
+      - --callgraph
+      - --symbols
+      - --info sizes
+      - --info totals
+      - --info unused
+      - --info veneers
+      - --lto
+      - --strict
+      - --summary_stderr
+      - --info summarysizes
+  define:
+    - USE_HAL_DRIVER
+    - STM32F103x6
+    - __MICROLIB
+    - STM32F10X_LD
+    - _RTE_
+  define-asm:
+    - __MICROLIB
+    - STM32F10X_LD
+    - _RTE_
+  add-path:
+    - ../../../../Core/Inc
+    - ../../../../User
+    - ../../../../Drivers/STM32F1xx_HAL_Driver/Inc
+    - ../../../../Drivers/STM32F1xx_HAL_Driver/Inc/Legacy
+    - ../../../../Drivers/CMSIS/Device/ST/STM32F1xx/Include
+    - ../../../../Drivers/CMSIS/Include
+    - ../../../RTE/_DAC
+    - ${CMSIS_PACK_ROOT}/ARM/CMSIS/6.1.0/CMSIS/Core/Include
+    - ${CMSIS_PACK_ROOT}/Keil/STM32F1xx_DFP/2.4.1/Device/Include
+  add-path-asm:
+    - ../../../RTE/_DAC
+    - ${CMSIS_PACK_ROOT}/ARM/CMSIS/6.1.0/CMSIS/Core/Include
+    - ${CMSIS_PACK_ROOT}/Keil/STM32F1xx_DFP/2.4.1/Device/Include
+  output-dirs:
+    intdir: ../../../tmp
+    outdir: .
+    rtedir: ../../../RTE
+  output:
+    - type: elf
+      file: DAC.axf
+    - type: comp-db
+      file: compile_commands.json
+  components:
+    - component: ARM::CMSIS:CORE@6.1.0
+      condition: ARMv6_7_8-M Device
+      from-pack: ARM::CMSIS@6.1.0
+      selected-by: ARM::CMSIS:CORE
+      files:
+        - file: ${CMSIS_PACK_ROOT}/ARM/CMSIS/6.1.0/CMSIS/Core/Include
+          category: include
+          version: 6.1.0
+        - file: ${CMSIS_PACK_ROOT}/ARM/CMSIS/6.1.0/CMSIS/Core/Include/tz_context.h
+          category: header
+          version: 6.1.0
+        - file: ${CMSIS_PACK_ROOT}/ARM/CMSIS/6.1.0/CMSIS/Core/Template/ARMv8-M/main_s.c
+          category: sourceC
+          attr: template
+          version: 1.1.1
+          select: Secure mode 'main' module for ARMv8-M
+        - file: ${CMSIS_PACK_ROOT}/ARM/CMSIS/6.1.0/CMSIS/Core/Template/ARMv8-M/tz_context.c
+          category: sourceC
+          attr: template
+          version: 1.1.1
+          select: RTOS Context Management (TrustZone for ARMv8-M)
+        - file: ${CMSIS_PACK_ROOT}/ARM/CMSIS/6.1.0/CMSIS/Documentation/html/Core/index.html
+          category: doc
+          version: 6.1.0
+  linker:
+    script: ../../../DAC_DAC.sct
+  groups:
+    - group: Application/MDK-ARM
+      files:
+        - file: ../../../startup_stm32f103x6.s
+          category: sourceAsm
+          misc:
+            ASM:
+              - -masm=auto
+    - group: User
+      files:
+        - file: ../../../../User/pwm_dac.c
+          category: sourceC
+        - file: ../../../../User/adc_monitor.c
+          category: sourceC
+        - file: ../../../../User/fan_ctrl.c
+          category: sourceC
+        - file: ../../../../User/power_ctrl.c
+          category: sourceC
+        - file: ../../../../User/ble_ch9141.c
+          category: sourceC
+        - file: ../../../../User/comm_proto.c
+          category: sourceC
+    - group: Application/User/Core
+      files:
+        - file: ../../../../Core/Src/main.c
+          category: sourceC
+        - file: ../../../../Core/Src/gpio.c
+          category: sourceC
+        - file: ../../../../Core/Src/adc.c
+          category: sourceC
+          misc:
+            CPP:
+              - -xc++
+        - file: ../../../../Core/Src/dma.c
+          category: sourceC
+        - file: ../../../../Core/Src/tim.c
+          category: sourceC
+        - file: ../../../../Core/Src/usart.c
+          category: sourceC
+          misc:
+            CPP:
+              - -xc++
+        - file: ../../../../Core/Src/stm32f1xx_it.c
+          category: sourceC
+        - file: ../../../../Core/Src/stm32f1xx_hal_msp.c
+          category: sourceC
+    - group: Drivers/STM32F1xx_HAL_Driver
+      files:
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_gpio_ex.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_adc.c
+          category: sourceC
+          misc:
+            CPP:
+              - -xc++
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_adc_ex.c
+          category: sourceC
+          misc:
+            CPP:
+              - -xc++
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_rcc.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_rcc_ex.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_gpio.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_dma.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_cortex.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_pwr.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_flash.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_flash_ex.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_exti.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_tim.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_tim_ex.c
+          category: sourceC
+        - file: ../../../../Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_uart.c
+          category: sourceC
+          misc:
+            CPP:
+              - -xc++
+    - group: Drivers/CMSIS
+      files:
+        - file: ../../../../Core/Src/system_stm32f1xx.c
+          category: sourceC
+  constructed-files:
+    - file: ../../../RTE/_DAC/RTE_Components.h
+      category: header
+  licenses:
+    - license: <unknown>
+      packs:
+        - pack: Keil::STM32F1xx_DFP@2.4.1
+    - license: Apache-2.0
+      packs:
+        - pack: ARM::CMSIS@6.1.0
+      components:
+        - component: ARM::CMSIS:CORE@6.1.0

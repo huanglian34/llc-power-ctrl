@@ -10,9 +10,12 @@ import {
   Terminal,
   Unplug,
   Usb,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { api } from './api';
+import { BleDevicePicker } from './components/BleDevicePicker';
+import { CalibTab } from './components/CalibTab';
 import { DashboardTab } from './components/DashboardTab';
 import { DebugTab } from './components/DebugTab';
 import type {
@@ -27,6 +30,7 @@ import type {
   RawLogEntry,
   SerialPortItem,
   Stats,
+  SweepState,
   Telemetry,
 } from './types';
 
@@ -69,11 +73,23 @@ const DEFAULT_DEVICE_INFO: DeviceInfo = {
   proto_ver: '--',
   fw_ver: '--',
   vout_min_v: 39.27,
-  vout_max_v: 62.0,
+  vout_max_v: 79.6,
   iout_max_a: 25.0,
   dcv_mv: 0,
   dcc_mv: 0,
   izero: 0,
+};
+
+const DEFAULT_SWEEP: SweepState = {
+  running: false,
+  config: null,
+  progress: 0,
+  total: 0,
+  current_channel: null,
+  current_set_v: null,
+  results: [],
+  summary: null,
+  error: null,
 };
 
 export function App() {
@@ -87,7 +103,7 @@ export function App() {
     return saved && ['blue', 'teal', 'amber', 'violet'].includes(saved) ? saved : 'blue';
   });
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'debug'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'calib' | 'debug'>('dashboard');
   const [wsOnline, setWsOnline] = useState(false);
 
   const [mode, setMode] = useState<'serial' | 'ble'>('serial');
@@ -118,6 +134,7 @@ export function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [rawLogs, setRawLogs] = useState<RawLogEntry[]>([]);
   const [customSlots, setCustomSlots] = useState<CustomSlot[]>([]);
+  const [sweepState, setSweepState] = useState<SweepState>(DEFAULT_SWEEP);
 
   const [toast, setToast] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -204,6 +221,7 @@ export function App() {
             setLogs(snap.logs);
             setRawLogs(snap.raw_logs);
             setCustomSlots(snap.custom_slots);
+            if (snap.sweep) setSweepState(snap.sweep);
           } else if (event === 'status') {
             setStatus(data as ConnectionStatus);
           } else if (event === 'telemetry') {
@@ -226,6 +244,8 @@ export function App() {
               const next = [...prev, data as RawLogEntry];
               return next.length > 400 ? next.slice(-300) : next;
             });
+          } else if (event === 'sweep') {
+            setSweepState(data as SweepState);
           }
         } catch {
           // ignore
@@ -260,6 +280,20 @@ export function App() {
       refreshPorts();
     } else {
       scanBle();
+    }
+  };
+
+  const handleQuickConnectBle = async (address: string) => {
+    if (status.connected || connecting) return;
+    setSelectedTarget(address);
+    setConnecting(true);
+    try {
+      await api.connect('ble', address);
+      notify(`已连接 ${address}`, 'ok');
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '连接失败', 'err');
+    } finally {
+      setConnecting(false);
     }
   };
 
@@ -318,6 +352,30 @@ export function App() {
                 }`}
               >
                 监控台
+              </span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('calib')}
+              className="group flex flex-col items-center gap-1"
+            >
+              <span
+                className={`flex h-8 w-14 items-center justify-center rounded-full transition-all ${
+                  activeTab === 'calib'
+                    ? 'bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]'
+                    : 'text-[var(--md-text-muted)] group-hover:bg-[var(--md-surface-container)]'
+                }`}
+              >
+                <Wrench className="h-4 w-4" />
+              </span>
+              <span
+                className={`text-[11px] font-medium ${
+                  activeTab === 'calib'
+                    ? 'font-semibold text-[var(--md-text)]'
+                    : 'text-[var(--md-text-muted)]'
+                }`}
+              >
+                校准
               </span>
             </button>
 
@@ -395,6 +453,14 @@ export function App() {
               />
               {status.connected ? status.target : wsOnline ? '未连接' : '重连中'}
             </span>
+            {status.connected && status.mode === 'ble' && status.ble_mtu && (
+              <span
+                className="hidden rounded-full bg-[var(--md-primary-container)] px-2.5 py-1 font-mono-num text-[11px] font-semibold text-[var(--md-on-primary-container)] sm:inline-flex"
+                title={`设备 ATT_MTU=${status.ble_mtu}B · 最大载荷=${status.ble_max_payload ?? 20}B · 当前发送分片=${status.ble_tx_chunk ?? 20}B`}
+              >
+                MTU {status.ble_mtu} ({status.ble_tx_chunk ?? status.ble_max_payload ?? 20}B)
+              </span>
+            )}
           </div>
 
           {/* Unified M3 Pill Connection Bar */}
@@ -424,14 +490,14 @@ export function App() {
               </button>
             </div>
 
-            <select
-              value={selectedTarget}
-              onChange={(e) => setSelectedTarget(e.target.value)}
-              disabled={status.connected}
-              className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs font-medium text-[var(--md-text)] outline-none disabled:opacity-60"
-            >
-              {mode === 'serial' ? (
-                ports.length === 0 ? (
+            {mode === 'serial' ? (
+              <select
+                value={selectedTarget}
+                onChange={(e) => setSelectedTarget(e.target.value)}
+                disabled={status.connected}
+                className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs font-medium text-[var(--md-text)] outline-none disabled:opacity-60"
+              >
+                {ports.length === 0 ? (
                   <option value="" className="bg-[var(--md-surface)]">未检测到串口</option>
                 ) : (
                   ports.map((p) => (
@@ -439,19 +505,20 @@ export function App() {
                       {p.label}
                     </option>
                   ))
-                )
-              ) : bleDevices.length === 0 ? (
-                <option value="" className="bg-[var(--md-surface)]">
-                  {scanning ? '正在扫描 BLE 设备...' : '点击刷新图标扫描蓝牙'}
-                </option>
-              ) : (
-                bleDevices.map((d) => (
-                  <option key={d.address} value={d.address} className="bg-[var(--md-surface)]">
-                    {d.label}
-                  </option>
-                ))
-              )}
-            </select>
+                )}
+              </select>
+            ) : (
+              <BleDevicePicker
+                devices={bleDevices}
+                selectedAddress={selectedTarget}
+                onSelect={(addr) => setSelectedTarget(addr)}
+                onQuickConnect={handleQuickConnectBle}
+                onScan={scanBle}
+                scanning={scanning}
+                status={status}
+                notify={notify}
+              />
+            )}
 
             <button
               onClick={mode === 'serial' ? refreshPorts : scanBle}
@@ -507,6 +574,7 @@ export function App() {
         <main className="min-h-0 flex-1 px-4 pb-4">
           {activeTab === 'dashboard' ? (
             <DashboardTab
+              status={status}
               telemetry={telemetry}
               adcRaw={adcRaw}
               deviceInfo={deviceInfo}
@@ -517,6 +585,7 @@ export function App() {
               rawLogs={rawLogs}
               dark={dark}
               notify={notify}
+              onOpenCalib={() => setActiveTab('calib')}
               onClearLogs={() => {
                 setLogs([]);
                 api.clearLogs('main').catch(() => {});
@@ -526,16 +595,32 @@ export function App() {
                 api.clearLogs('raw').catch(() => {});
               }}
             />
+          ) : activeTab === 'calib' ? (
+            <CalibTab
+              status={status}
+              telemetry={telemetry}
+              adcRaw={adcRaw}
+              deviceInfo={deviceInfo}
+              paramValues={paramValues}
+              sweepState={sweepState}
+              dark={dark}
+              notify={notify}
+            />
           ) : (
             <DebugTab
               connected={status.connected}
               slots={customSlots}
               rawLogs={rawLogs}
+              logs={logs}
               stats={stats}
               onSlotsChange={setCustomSlots}
               onClearRawLogs={() => {
                 setRawLogs([]);
                 api.clearLogs('raw').catch(() => {});
+              }}
+              onClearLogs={() => {
+                setLogs([]);
+                api.clearLogs('main').catch(() => {});
               }}
               notify={notify}
             />
@@ -546,7 +631,7 @@ export function App() {
       {/* M3 Snackbar Toast */}
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 rounded-full px-4 py-2 text-xs font-medium shadow-lg ${
+          className={`pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full px-4 py-2 text-xs font-medium shadow-lg ${
             toast.type === 'err'
               ? 'bg-rose-600 text-white'
               : 'bg-[var(--md-text)] text-[var(--md-bg)]'

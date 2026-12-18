@@ -101,6 +101,20 @@ class SlotsReq(BaseModel):
     slots: list[dict[str, str]]
 
 
+class MtuReq(BaseModel):
+    target_mtu: int | None = None
+
+
+class SweepReq(BaseModel):
+    channel: str = "cv"
+    start_v: float = 0.10
+    stop_v: float = 2.40
+    step_v: float = 0.10
+    settle_ms: int = 260
+    samples_per_point: int = 3
+    threshold_mv: float = 5.0
+
+
 # ======================== REST API ========================
 
 
@@ -119,6 +133,22 @@ async def scan_ble(timeout: float = 3.0) -> dict[str, Any]:
     try:
         devices = await controller.scan_ble(timeout=max(1.0, min(10.0, timeout)))
         return {"devices": devices}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/ble/mtu")
+async def get_ble_mtu() -> dict[str, Any]:
+    try:
+        return await controller.read_ble_mtu()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/ble/mtu")
+async def negotiate_ble_mtu(req: MtuReq) -> dict[str, Any]:
+    try:
+        return await controller.negotiate_ble_mtu(req.target_mtu)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -257,6 +287,37 @@ async def export_history() -> PlainTextResponse:
 async def clear_logs(req: ClearLogReq) -> dict[str, Any]:
     controller.clear_logs(req.target)
     return {"ok": True}
+
+
+@app.post("/api/sweep/start")
+async def sweep_start(req: SweepReq) -> dict[str, Any]:
+    try:
+        return await controller.start_sweep(
+            channel=req.channel,
+            start_v=req.start_v,
+            stop_v=req.stop_v,
+            step_v=req.step_v,
+            settle_ms=req.settle_ms,
+            samples_per_point=req.samples_per_point,
+            threshold_mv=req.threshold_mv,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/sweep/stop")
+async def sweep_stop() -> dict[str, Any]:
+    return await controller.stop_sweep()
+
+
+@app.get("/api/sweep/export")
+async def sweep_export() -> PlainTextResponse:
+    csv_text = controller.export_sweep_csv()
+    return PlainTextResponse(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="dac_adc_sweep.csv"'},
+    )
 
 
 # ======================== WebSocket 实时推送 ========================

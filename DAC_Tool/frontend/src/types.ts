@@ -3,6 +3,11 @@ export interface ConnectionStatus {
   mode: 'serial' | 'ble';
   target: string;
   ble_available: boolean;
+  ble_mtu?: number | null;
+  ble_max_payload?: number;
+  ble_tx_chunk?: number;
+  ble_notify_uuid?: string | null;
+  ble_write_uuid?: string | null;
 }
 
 export interface DeviceInfo {
@@ -94,11 +99,79 @@ export interface SerialPortItem {
   label: string;
 }
 
+export interface BleMfgDataItem {
+  company_id: string;
+  hex: string;
+  ascii: string;
+  len: number;
+}
+
+export interface BleServiceDataItem {
+  uuid: string;
+  short_uuid: string;
+  hex: string;
+  ascii: string;
+  len: number;
+}
+
 export interface BleDeviceItem {
   name: string;
+  local_name?: string;
   address: string;
   rssi: number;
+  tx_power?: number | null;
+  service_uuids?: string[];
+  short_uuids?: string[];
+  manufacturer_data?: BleMfgDataItem[];
+  service_data?: BleServiceDataItem[];
+  recommended?: boolean;
   label: string;
+}
+
+export interface SweepConfig {
+  channel: 'cv' | 'cc' | 'both';
+  start_v: number;
+  stop_v: number;
+  step_v: number;
+  settle_ms: number;
+  samples_per_point: number;
+  threshold_mv: number;
+}
+
+export interface SweepPoint {
+  idx: number;
+  channel: 'cv' | 'cc';
+  set_v: number;
+  set_mv: number;
+  adc_raw: number;
+  meas_mv: number;
+  err_mv: number;
+  passed: boolean;
+}
+
+export interface SweepSummary {
+  passed: boolean;
+  count: number;
+  pass_count: number;
+  threshold_mv: number;
+  max_abs_err_mv: number;
+  max_err_mv: number;
+  max_err_at_v: number;
+  max_err_ch: 'cv' | 'cc';
+  avg_abs_err_mv: number;
+  rmse_mv: number;
+}
+
+export interface SweepState {
+  running: boolean;
+  config: SweepConfig | null;
+  progress: number;
+  total: number;
+  current_channel: 'cv' | 'cc' | null;
+  current_set_v: number | null;
+  results: SweepPoint[];
+  summary: SweepSummary | null;
+  error: string | null;
 }
 
 export interface AppSnapshot {
@@ -113,4 +186,5 @@ export interface AppSnapshot {
   logs: LogEntry[];
   raw_logs: RawLogEntry[];
   custom_slots: CustomSlot[];
+  sweep?: SweepState;
 }

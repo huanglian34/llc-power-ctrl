@@ -2,7 +2,7 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "编译",
+      "label": "Build",
       "type": "process",
       "command": "powershell.exe",
       "args": [
@@ -43,7 +43,7 @@
       }
     },
     {
-      "label": "重编",
+      "label": "Rebuild",
       "type": "process",
       "command": "powershell.exe",
       "args": [
@@ -81,7 +81,7 @@
       }
     },
     {
-      "label": "烧录",
+      "label": "Flash",
       "type": "process",
       "command": "powershell.exe",
       "args": [
@@ -105,11 +105,11 @@
       }
     },
     {
-      "label": "编译烧录",
+      "label": "Build & Flash",
       "dependsOrder": "sequence",
       "dependsOn": [
-        "编译",
-        "烧录"
+        "Build",
+        "Flash"
       ],
       "group": "build",
       "problemMatcher": []
@@ -122,6 +122,24 @@
         "${workspaceFolder}\\.vscode\\gen_compile_commands.py",
         "--project",
         "${workspaceFolder}\\DAC\\MDK-ARM\\DAC.uvprojx"
+      ],
+      "group": "none",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "focus": false,
+        "clear": true
+      }
+    },
+    {
+      "label": "Backup",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "${workspaceFolder}\\.vscode\\backup_project.py",
+        "--root",
+        "${workspaceFolder}"
       ],
       "group": "none",
       "problemMatcher": [],

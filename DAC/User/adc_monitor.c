@@ -3,6 +3,7 @@
 
 #define ADC_POLL_PERIOD_MS      10U
 #define ADC_FULL_SCALE          4095U
+#define ADC_VREFINT_TYP_MV      1200U   /* STM32F103 内部参考电压典型值 (mV) */
 #define NTC_PULLUP_OHM          2000U   /* R1 / R2 = 2.0 kΩ */
 #define NTC_RAW_MIN_VALID       20U     /* 低于此值判定 NTC 短路 */
 #define NTC_RAW_MAX_VALID       4075U   /* 高于此值判定 NTC 开路 */
@@ -58,6 +59,9 @@ static uint16_t     s_vdda_mv = ADC_VDDA_MV;
 static uint16_t     s_isense_mv_per_a = ADC_ISENSE_MV_PER_A;
 static AdcMeasure_t s_meas = {0};
 
+/**
+ * @brief  按当前 VDDA 基准将 12-bit ADC 原始值换算为引脚电压（四舍五入，单位 mV）
+ */
 static uint16_t adc_raw_to_mv(uint16_t raw)
 {
     return (uint16_t)(((uint32_t)raw * s_vdda_mv + (ADC_FULL_SCALE / 2U)) / ADC_FULL_SCALE);
@@ -98,32 +102,151 @@ static int16_t ntc_raw_to_01c(uint16_t raw)
     return ADC_TEMP_INVALID;
 }
 
+/**
+ * @brief  将滤波后的 6 路 ADC 原始值统一换算为电压/电流/DAC回采/温度等物理量
+ */
 static void update_physical_values(void)
 {
-    uint16_t v_pin_mv = adc_raw_to_mv(s_meas.raw[ADC_CH_VOUT]);
-    s_meas.vout_mv = ((uint32_t)v_pin_mv * ADC_VOUT_DIV_NUM) / ADC_VOUT_DIV_DEN;
+    /* 1. 输出电压 VOUT：直接由 raw 一步定点四舍五入还原 (max 4095*3600*25 ≈ 3.68e8 < UINT32_MAX)，避免先取整 mV 再 ×25 放大误差 */
+    uint32_t v_den = (uint32_t)ADC_FULL_SCALE * ADC_VOUT_DIV_DEN;
+    uint32_t v_num = (uint32_t)s_meas.raw[ADC_CH_VOUT] * s_vdda_mv * ADC_VOUT_DIV_NUM;
+    s_meas.vout_mv = (v_num + (v_den / 2U)) / v_den;
 
+    /* 2. 双路 DAC 缓冲输出回采电压 */
     s_meas.dac_cv_mv = adc_raw_to_mv(s_meas.raw[ADC_CH_DAC_CV]);
     s_meas.dac_cc_mv = adc_raw_to_mv(s_meas.raw[ADC_CH_DAC_CC]);
 
+    /* 3. 输出电流 IOUT：扣除空载零偏后一步 64 位定点四舍五入换算，消除中间 mV 截断误差 */
     uint16_t raw_i = s_meas.raw[ADC_CH_IOUT];
     if (raw_i > s_meas.isense_zero_raw)
     {
-        uint16_t diff_mv = adc_raw_to_mv((uint16_t)(raw_i - s_meas.isense_zero_raw));
-        s_meas.iout_ma = ((uint32_t)diff_mv * 1000U) / s_isense_mv_per_a;
+        uint64_t i_num = (uint64_t)(raw_i - s_meas.isense_zero_raw) * (uint64_t)s_vdda_mv * 1000ULL;
+        uint64_t i_den = (uint64_t)ADC_FULL_SCALE * (uint64_t)s_isense_mv_per_a;
+        s_meas.iout_ma = (uint32_t)((i_num + (i_den / 2ULL)) / i_den);
     }
     else
     {
         s_meas.iout_ma = 0U;
     }
 
+    /* 4. 双路 NTC 温度查表插值 */
     s_meas.temp_a_01c = ntc_raw_to_01c(s_meas.raw[ADC_CH_TEMP_A]);
     s_meas.temp_b_01c = ntc_raw_to_01c(s_meas.raw[ADC_CH_TEMP_B]);
 }
 
+/* 上电通过内部 1.20V 基准 (ADC1_IN17) 反推实际 VDDA (mV)：
+ * 重初始化后校准 -> 等待稳定 -> 丢弃前 4 次 -> 采 32 次排序去最大/最小各 4 个求均值
+ */
+static void adc_auto_measure_vdda(void)
+{
+    enum
+    {
+        VREFINT_DISCARD_CNT = 4U,
+        VREFINT_SAMPLE_CNT  = 32U,
+        VREFINT_TRIM_CNT    = 4U
+    };
+
+    ADC_ChannelConfTypeDef sConfig = {0};
+
+    hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;
+    hadc1.Init.ContinuousConvMode = DISABLE;
+    hadc1.Init.NbrOfConversion = 1U;
+    if (HAL_ADC_Init(&hadc1) != HAL_OK)
+    {
+        return;
+    }
+
+    /* 重初始化后立即执行 ADC 内部校准，确保本次基准采样校准寄存器有效 */
+    (void)HAL_ADCEx_Calibration_Start(&hadc1);
+
+    /* F103 手册要求 VREFINT 采样时间 >= 17.1us；12MHz 下 239.5 周期 ≈ 21us */
+    sConfig.Channel = ADC_CHANNEL_VREFINT;
+    sConfig.Rank = ADC_REGULAR_RANK_1;
+    sConfig.SamplingTime = ADC_SAMPLETIME_239CYCLES_5;
+    if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+    {
+        MX_ADC1_Init();
+        return;
+    }
+
+    /* 等待内部 VREFINT 使能稳定 (手册最大 10us) */
+    HAL_Delay(1);
+
+    /* 1. 丢弃前 4 次热身采样，排空片内采样电容残留电荷（保持 ADON 常开避免反复上下电扰动） */
+    for (uint8_t i = 0U; i < VREFINT_DISCARD_CNT; i++)
+    {
+        if (HAL_ADC_Start(&hadc1) == HAL_OK)
+        {
+            (void)HAL_ADC_PollForConversion(&hadc1, 10U);
+            (void)HAL_ADC_GetValue(&hadc1);
+        }
+    }
+
+    /* 2. 连续采集 32 次有效样本 */
+    uint16_t samples[VREFINT_SAMPLE_CNT];
+    uint8_t valid_cnt = 0U;
+    for (uint8_t i = 0U; i < VREFINT_SAMPLE_CNT; i++)
+    {
+        if (HAL_ADC_Start(&hadc1) == HAL_OK)
+        {
+            if (HAL_ADC_PollForConversion(&hadc1, 10U) == HAL_OK)
+            {
+                samples[valid_cnt++] = (uint16_t)HAL_ADC_GetValue(&hadc1);
+            }
+        }
+    }
+    (void)HAL_ADC_Stop(&hadc1);
+
+    /* 3. 插入排序后去掉最小 4 个和最大 4 个，直接用累加和反推 VDDA 保留过采样小数分辨率 */
+    if (valid_cnt > (2U * VREFINT_TRIM_CNT))
+    {
+        for (uint8_t i = 1U; i < valid_cnt; i++)
+        {
+            uint16_t key = samples[i];
+            int8_t j = (int8_t)i - 1;
+            while (j >= 0 && samples[j] > key)
+            {
+                samples[j + 1] = samples[j];
+                j--;
+            }
+            samples[j + 1] = key;
+        }
+
+        uint32_t sum = 0U;
+        uint8_t keep_cnt = (uint8_t)(valid_cnt - (2U * VREFINT_TRIM_CNT));
+        for (uint8_t i = VREFINT_TRIM_CNT; i < (valid_cnt - VREFINT_TRIM_CNT); i++)
+        {
+            sum += samples[i];
+        }
+
+        if (sum > 0U)
+        {
+            /* 1200 * 4095 * 24 = 117,936,000，远小于 uint32_t 上限，分辨率细化至 ~0.1 mV */
+            uint32_t num = (uint32_t)ADC_VREFINT_TYP_MV * ADC_FULL_SCALE * keep_cnt;
+            uint32_t vdda = (num + (sum / 2U)) / sum;
+            if (vdda >= 3000U && vdda <= 3600U)
+            {
+                s_vdda_mv = (uint16_t)vdda;
+            }
+        }
+    }
+
+    /* 恢复 CubeMX 原有的 6 路连续扫描 DMA 配置 */
+    MX_ADC1_Init();
+}
+
+/**
+ * @brief  初始化 ADC 监测模块：自校准 -> VREFINT 反推 VDDA -> 恢复 6 路再校准 -> 启动 DMA1_Ch1 循环采样
+ */
 void ADC_Monitor_Init(void)
 {
     /* F1 系列 ADC 上电后先执行内部校准以提高精度 */
+    (void)HAL_ADCEx_Calibration_Start(&hadc1);
+
+    /* 开机自动通过内部 1.2V VREFINT 反推实际 VDDA */
+    adc_auto_measure_vdda();
+
+    /* 恢复 6 路配置后再执行一次校准并启动纯硬件 DMA 循环采样 */
     (void)HAL_ADCEx_Calibration_Start(&hadc1);
 
     /* 禁用 DMA1_Channel1 中断，后台纯硬件循环搬运 6 路采样，0% CPU 开销 */
@@ -138,6 +261,10 @@ void ADC_Monitor_Init(void)
     s_last_tick = HAL_GetTick();
 }
 
+/**
+ * @brief  ADC 监测周期调度任务（主循环非阻塞调用，10 ms 节拍）
+ * @note   对 DMA 原始数组执行 Q4 定点一阶 IIR 低通滤波，并刷新所有物理量
+ */
 void ADC_Monitor_Process(void)
 {
     uint32_t now = HAL_GetTick();
@@ -167,6 +294,10 @@ void ADC_Monitor_Process(void)
     update_physical_values();
 }
 
+/**
+ * @brief  空载电流校零：连续采样 16 次 IOUT 通道取均值作为零点偏置
+ * @note   仅在确认空载 (0 A) 时由上位机指令触发，内部含 16 ms 短延时
+ */
 void ADC_Monitor_CalibrateCurrentZero(void)
 {
     uint32_t sum = 0U;
@@ -179,11 +310,18 @@ void ADC_Monitor_CalibrateCurrentZero(void)
     update_physical_values();
 }
 
+/**
+ * @brief  获取最新 ADC 监测数据结构只读指针
+ */
 const AdcMeasure_t *ADC_Monitor_GetData(void)
 {
     return &s_meas;
 }
 
+/**
+ * @brief  获取两路 NTC 中的较高温度（单位 0.1°C）
+ * @return 有效温度值；若单路异常返回另一路；两路均异常返回 ADC_TEMP_INVALID
+ */
 int16_t ADC_Monitor_GetMaxTemp01C(void)
 {
     int16_t ta = s_meas.temp_a_01c;
@@ -204,11 +342,18 @@ int16_t ADC_Monitor_GetMaxTemp01C(void)
     return (ta >= tb) ? ta : tb;
 }
 
+/**
+ * @brief  获取当前生效的 ADC 模拟供电基准 VDDA（单位 mV）
+ */
 uint16_t ADC_Monitor_GetVddaMv(void)
 {
     return s_vdda_mv;
 }
 
+/**
+ * @brief  手动设置 VDDA 基准电压（合法范围 3000 ~ 3600 mV）并立即刷新物理量
+ * @return 1: 设置成功; 0: 参数越界
+ */
 uint8_t ADC_Monitor_SetVddaMv(uint16_t vdda_mv)
 {
     if (vdda_mv < 3000U || vdda_mv > 3600U)
@@ -220,11 +365,18 @@ uint8_t ADC_Monitor_SetVddaMv(uint16_t vdda_mv)
     return 1U;
 }
 
+/**
+ * @brief  获取当前电流采样灵敏度（单位 mV/A，默认 100 = 5mΩ × 20V/V）
+ */
 uint16_t ADC_Monitor_GetIsenseMvPerA(void)
 {
     return s_isense_mv_per_a;
 }
 
+/**
+ * @brief  设置电流采样灵敏度（合法范围 20 ~ 500 mV/A）并立即刷新电流读数
+ * @return 1: 设置成功; 0: 参数越界
+ */
 uint8_t ADC_Monitor_SetIsenseMvPerA(uint16_t mv_per_a)
 {
     if (mv_per_a < 20U || mv_per_a > 500U)

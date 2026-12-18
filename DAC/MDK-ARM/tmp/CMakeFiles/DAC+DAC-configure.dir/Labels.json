@@ -1,0 +1,34 @@
+{
+	"sources" : 
+	[
+		{
+			"file" : "D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/CMakeFiles/DAC+DAC-configure"
+		},
+		{
+			"file" : "D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/CMakeFiles/DAC+DAC-configure.rule"
+		},
+		{
+			"file" : "D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-configure.rule"
+		},
+		{
+			"file" : "D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-patch.rule"
+		},
+		{
+			"file" : "D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-update.rule"
+		},
+		{
+			"file" : "D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-download.rule"
+		},
+		{
+			"file" : "D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-mkdir.rule"
+		}
+	],
+	"target" : 
+	{
+		"labels" : 
+		[
+			"DAC+DAC"
+		],
+		"name" : "DAC+DAC-configure"
+	}
+}

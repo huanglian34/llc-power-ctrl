@@ -1,4 +1,4 @@
-import type { BleDeviceItem, CustomSlot, SerialPortItem } from './types';
+import type { BleDeviceItem, CustomSlot, SerialPortItem, SweepConfig, SweepState } from './types';
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -22,6 +22,13 @@ export const api = {
   listPorts: () => request<{ ports: SerialPortItem[] }>('/api/ports'),
   scanBle: (timeout = 3.0) =>
     request<{ devices: BleDeviceItem[] }>(`/api/ble/scan?timeout=${timeout}`, { method: 'POST' }),
+  getBleMtu: () =>
+    request<{ ble_mtu: number; ble_max_payload: number; ble_tx_chunk: number }>('/api/ble/mtu'),
+  negotiateBleMtu: (target_mtu?: number) =>
+    request<{ ble_mtu: number; ble_max_payload: number; ble_tx_chunk: number; clamped: boolean }>(
+      '/api/ble/mtu',
+      { method: 'POST', body: JSON.stringify({ target_mtu: target_mtu ?? null }) }
+    ),
   connect: (mode: 'serial' | 'ble', target: string, baudrate = 115200) =>
     request('/api/connect', {
       method: 'POST',
@@ -58,4 +65,7 @@ export const api = {
   clearHistory: () => request('/api/history/clear', { method: 'POST' }),
   clearLogs: (target: 'main' | 'raw') =>
     request('/api/logs/clear', { method: 'POST', body: JSON.stringify({ target }) }),
+  startSweep: (cfg: SweepConfig) =>
+    request<SweepState>('/api/sweep/start', { method: 'POST', body: JSON.stringify(cfg) }),
+  stopSweep: () => request<SweepState>('/api/sweep/stop', { method: 'POST' }),
 };

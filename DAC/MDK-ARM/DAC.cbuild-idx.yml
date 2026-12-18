@@ -1,0 +1,16 @@
+build-idx:
+  generated-by: csolution version 2.13.0+p3-g40b6564e
+  csolution: DAC.csolution.yml
+  cbuild-run: out/DAC+DAC.cbuild-run.yml
+  tmpdir: tmp
+  cprojects:
+    - cproject: DAC.cproject.yml
+  cbuilds:
+    - cbuild: out/DAC/DAC/DAC+DAC.cbuild.yml
+      project: DAC
+      configuration: +DAC
+      messages:
+        info:
+          - DAC.cbuild-pack.yml - file is already up-to-date
+          - DAC+DAC.cbuild-run.yml - file is already up-to-date
+          - DAC+DAC.cbuild.yml - file generated successfully

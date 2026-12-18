@@ -30,6 +30,7 @@
 #include "ble_ch9141.h"
 #include "comm_proto.h"
 #include "fan_ctrl.h"
+#include "param_store.h"
 #include "power_ctrl.h"
 #include "pwm_dac.h"
 /* USER CODE END Includes */
@@ -105,6 +106,7 @@ int main(void)
   Power_Init();
   PWM_DAC_Init();
   ADC_Monitor_Init();
+  ParamStore_Load();
   Fan_Init();
   BLE_Init();
   Comm_Init();

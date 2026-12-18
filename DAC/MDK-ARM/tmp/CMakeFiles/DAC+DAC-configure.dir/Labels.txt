@@ -1,0 +1,10 @@
+# Target labels
+ DAC+DAC
+# Source files and their labels
+D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/CMakeFiles/DAC+DAC-configure
+D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/CMakeFiles/DAC+DAC-configure.rule
+D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-configure.rule
+D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-patch.rule
+D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-update.rule
+D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-download.rule
+D:/Desktop/LLC/llc-power-ctrl/DAC/MDK-ARM/tmp/DAC+DAC/src/DAC+DAC-stamp/DAC+DAC-mkdir.rule

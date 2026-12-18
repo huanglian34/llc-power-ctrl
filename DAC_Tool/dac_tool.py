@@ -98,7 +98,7 @@ STATE_NAMES = {
 }
 
 PARAMS = [
-    (0x01, "OVP 过压阈值 (mV)", 65000),
+    (0x01, "OVP 过压阈值 (mV)", 83000),
     (0x02, "OCP 过流阈值 (mA)", 28000),
     (0x03, "OTP 过温阈值 (0.1°C)", 850),
     (0x04, "电流灵敏度 (mV/A)", 100),
@@ -369,7 +369,7 @@ class LlcPowerHostApp:
         self.rx_bytes = 0
 
         self.vout_min_v = 39.27
-        self.vout_max_v = 62.00
+        self.vout_max_v = 79.60
         self.iout_max_a = 25.00
 
         # 调试页状态变量

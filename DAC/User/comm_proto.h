@@ -47,6 +47,8 @@ extern "C" {
 #define SYS_ACT_CAL_ZERO        0x02U
 #define SYS_ACT_GET_INFO        0x03U
 #define SYS_ACT_GET_ADC_RAW     0x04U
+#define SYS_ACT_SAVE_CALIB      0x05U   /* 保存 DAC/ADC 校准参数到 Flash (仅待机态允许) */
+#define SYS_ACT_RESET_CALIB     0x06U   /* 恢复 DAC 默认校准并保存到 Flash (仅待机态允许) */
 
 /* 参数 ID (PARAM_GET / PARAM_SET) */
 #define PARAM_OVP_LIMIT_MV      0x01U
@@ -54,6 +56,10 @@ extern "C" {
 #define PARAM_OTP_LIMIT_01C     0x03U
 #define PARAM_ISENSE_MV_PER_A   0x04U
 #define PARAM_VDDA_MV           0x05U
+#define PARAM_DAC_CV_GAIN       0x06U   /* DAC_CV 增益系数 x10000 (8500~11500, 默认 10000) */
+#define PARAM_DAC_CV_OFFSET     0x07U   /* DAC_CV 零偏 (0.1mV, -2000~+2000, 默认 0) */
+#define PARAM_DAC_CC_GAIN       0x08U   /* DAC_CC 增益系数 x10000 (8500~11500, 默认 10000) */
+#define PARAM_DAC_CC_OFFSET     0x09U   /* DAC_CC 零偏 (0.1mV, -2000~+2000, 默认 0) */
 
 /* 默认主动上报周期 (ms) */
 #define PROTO_BLE_STREAM_MS     250U    /* 蓝牙默认 4 Hz 主动推送 */

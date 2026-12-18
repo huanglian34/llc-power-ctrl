@@ -18,9 +18,20 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
-import type { AdcRaw, DeviceInfo, LogEntry, ParamDef, RawLogEntry, Stats, Telemetry } from '../types';
+import { DacControlPanel } from './DacControlPanel';
+import type {
+  AdcRaw,
+  ConnectionStatus,
+  DeviceInfo,
+  LogEntry,
+  ParamDef,
+  RawLogEntry,
+  Stats,
+  Telemetry,
+} from '../types';
 
 interface Props {
+  status: ConnectionStatus;
   telemetry: Telemetry;
   adcRaw: AdcRaw;
   deviceInfo: DeviceInfo;
@@ -31,6 +42,7 @@ interface Props {
   rawLogs: RawLogEntry[];
   dark: boolean;
   notify: (msg: string, type?: 'ok' | 'err') => void;
+  onOpenCalib: () => void;
   onClearLogs: () => void;
   onClearRawLogs: () => void;
 }
@@ -44,6 +56,7 @@ function m3TrackBg(value: number, min: number, max: number, activeColor: string)
 }
 
 export function DashboardTab({
+  status,
   telemetry,
   adcRaw,
   deviceInfo,
@@ -54,6 +67,7 @@ export function DashboardTab({
   rawLogs,
   dark,
   notify,
+  onOpenCalib,
   onClearLogs,
   onClearRawLogs,
 }: Props) {
@@ -61,24 +75,20 @@ export function DashboardTab({
   const [targetVStr, setTargetVStr] = useState('48.00');
   const [targetI, setTargetI] = useState(5.0);
   const [targetIStr, setTargetIStr] = useState('5.00');
-
-  const [dacCvNum, setDacCvNum] = useState(2.5);
-  const [dacCv, setDacCv] = useState('2.5000');
-  const [dacCcNum, setDacCcNum] = useState(0.0);
-  const [dacCc, setDacCc] = useState('0.0000');
   const [fanDuty, setFanDuty] = useState(50);
 
   const [selectedParamId, setSelectedParamId] = useState<number>(params[0]?.id ?? 1);
-  const [paramValStr, setParamValStr] = useState<string>(String(params[0]?.default ?? 65000));
+  const [paramValStr, setParamValStr] = useState<string>(String(params[0]?.default ?? 83000));
   const [auxTab, setAuxTab] = useState<'fan_param' | 'dac' | 'diag'>('fan_param');
+  const [mtuInput, setMtuInput] = useState<string>('200');
 
   // Log panel state
   const [logMode, setLogMode] = useState<'split' | 'raw' | 'event'>('split');
   const [rawView, setRawView] = useState<'HEX' | 'ASCII' | 'BOTH'>('HEX');
   const [logPaused, setLogPaused] = useState(false);
 
-  const logEndRef = useRef<HTMLDivElement | null>(null);
-  const rawEndRef = useRef<HTMLDivElement | null>(null);
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const rawBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const val = paramValues[String(selectedParamId)];
@@ -88,14 +98,14 @@ export function DashboardTab({
   }, [paramValues, selectedParamId]);
 
   useEffect(() => {
-    if (!logPaused) {
-      logEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    if (!logPaused && logBoxRef.current) {
+      logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
     }
   }, [logs.length, logPaused]);
 
   useEffect(() => {
-    if (!logPaused) {
-      rawEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    if (!logPaused && rawBoxRef.current) {
+      rawBoxRef.current.scrollTop = rawBoxRef.current.scrollHeight;
     }
   }, [rawLogs.length, logPaused]);
 
@@ -146,6 +156,38 @@ export function DashboardTab({
 
   const isRunning = telemetry.state_code === 2 || telemetry.state_code === 1;
   const hasFault = telemetry.faults.length > 0;
+
+  const vddaMv = paramValues['5'] ?? 3300;
+  const isenseMvPerA = paramValues['4'] ?? 100;
+  const liveDcvMv =
+    adcRaw.dac_cv !== null ? Math.round((adcRaw.dac_cv * vddaMv) / 4095) : deviceInfo.dcv_mv;
+  const liveDccMv =
+    adcRaw.dac_cc !== null ? Math.round((adcRaw.dac_cc * vddaMv) / 4095) : deviceInfo.dcc_mv;
+
+  // 与下位机 power_ctrl.c 完全一致的 VOUT/IOUT -> DAC 换算公式
+  const previewV = (() => {
+    const parsed = parseFloat(targetVStr);
+    return Number.isNaN(parsed) ? targetV : parsed;
+  })();
+  const previewI = (() => {
+    const parsed = parseFloat(targetIStr);
+    return Number.isNaN(parsed) ? targetI : parsed;
+  })();
+  const calcDacCvV = (() => {
+    const voutMv = Math.max(39272, Math.min(79603, Math.round(previewV * 1000)));
+    const diffMv = 79603 - voutMv;
+    const dac01Mv = Math.floor((diffMv * 100000 + Math.floor(161323 / 2)) / 161323);
+    return Math.min(25000, Math.max(0, dac01Mv)) / 10000;
+  })();
+  const calcDacCcV = (() => {
+    const ioutMa = Math.max(0, Math.min(50000, Math.round(previewI * 1000)));
+    const iref01Mv = Math.min(30000, Math.floor((ioutMa * isenseMvPerA + 50) / 100));
+    const dac01Mv =
+      iref01Mv > 177
+        ? Math.floor(((iref01Mv - 177) * 10000 + Math.floor(9912 / 2)) / 9912)
+        : 0;
+    return Math.min(25000, Math.max(0, dac01Mv)) / 10000;
+  })();
 
   const vColor = dark ? '#34D399' : '#0F9D58';
   const iColor = dark ? '#60A5FA' : '#1A73E8';
@@ -356,7 +398,7 @@ export function DashboardTab({
                 ADC 回采 CV / CC
               </div>
               <div className="mt-0.5 font-mono-num text-sm font-bold text-[var(--md-text)]">
-                {deviceInfo.dcv_mv} / {deviceInfo.dcc_mv} mV
+                {liveDcvMv} / {liveDccMv} mV
               </div>
             </div>
           </div>
@@ -373,8 +415,7 @@ export function DashboardTab({
                 ['CH5 TEMP_B', 'PB1', adcRaw.temp_b],
               ] as const
             ).map(([name, pin, val]) => {
-              const vdda = paramValues['5'] ?? 3300;
-              const mv = val !== null ? Math.round((val * vdda) / 4095) : null;
+              const mv = val !== null ? Math.round((val * vddaMv) / 4095) : null;
               return (
                 <div
                   key={name}
@@ -499,7 +540,10 @@ export function DashboardTab({
                     TX {stats.tx_count} · RX {stats.rx_count}
                   </span>
                 </div>
-                <div className="min-h-0 flex-1 overflow-y-auto px-1 font-mono-num text-xs leading-relaxed">
+                <div
+                  ref={rawBoxRef}
+                  className="min-h-0 flex-1 overflow-y-auto px-1 font-mono-num text-xs leading-relaxed"
+                >
                   {rawLogs.length === 0 ? (
                     <div className="text-[var(--md-text-muted)]">等待串口/蓝牙收发数据...</div>
                   ) : (
@@ -526,7 +570,6 @@ export function DashboardTab({
                       );
                     })
                   )}
-                  <div ref={rawEndRef} />
                 </div>
               </div>
             )}
@@ -542,7 +585,10 @@ export function DashboardTab({
                   <span>系统事件 (ACK / 诊断)</span>
                   <span className="font-mono-num">CRC_ERR {stats.crc_errors}</span>
                 </div>
-                <div className="min-h-0 flex-1 overflow-y-auto px-1 font-mono-num text-xs leading-relaxed">
+                <div
+                  ref={logBoxRef}
+                  className="min-h-0 flex-1 overflow-y-auto px-1 font-mono-num text-xs leading-relaxed"
+                >
                   {logs.length === 0 ? (
                     <div className="text-[var(--md-text-muted)]">暂无系统事件...</div>
                   ) : (
@@ -565,7 +611,6 @@ export function DashboardTab({
                       </div>
                     ))
                   )}
-                  <div ref={logEndRef} />
                 </div>
               </div>
             )}
@@ -691,6 +736,19 @@ export function DashboardTab({
                 下发
               </button>
             </div>
+            <div className="mt-1.5 flex items-center justify-between px-1 text-[11px]">
+              <span className="text-[var(--md-text-muted)]">
+                计算 DAC_CV:{' '}
+                <strong className="font-mono-num text-emerald-600 dark:text-emerald-400">
+                  {calcDacCvV.toFixed(4)} V
+                </strong>
+              </span>
+              {telemetry.dac_cv !== null && (
+                <span className="font-mono-num text-[var(--md-text-muted)]">
+                  当前输出: {telemetry.dac_cv.toFixed(3)} V
+                </span>
+              )}
+            </div>
           </div>
 
           {/* IOUT */}
@@ -760,6 +818,22 @@ export function DashboardTab({
                 下发
               </button>
             </div>
+            <div className="mt-1.5 flex items-center justify-between px-1 text-[11px]">
+              <span
+                className="text-[var(--md-text-muted)]"
+                title={`按当前电流灵敏度 ${isenseMvPerA} mV/A 计算`}
+              >
+                计算 DAC_CC:{' '}
+                <strong className="font-mono-num text-blue-600 dark:text-blue-400">
+                  {calcDacCcV.toFixed(4)} V
+                </strong>
+              </span>
+              {telemetry.dac_cc !== null && (
+                <span className="font-mono-num text-[var(--md-text-muted)]">
+                  当前输出: {telemetry.dac_cc.toFixed(3)} V
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -797,7 +871,7 @@ export function DashboardTab({
               }`}
             >
               <Cpu className="h-3.5 w-3.5" />
-              推送频率
+              通信/MTU
             </button>
           </div>
 
@@ -890,159 +964,155 @@ export function DashboardTab({
             )}
 
             {auxTab === 'dac' && (
-              <div className="space-y-3 pt-0.5">
-                {/* DAC_CV */}
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-xs">
-                    <span className="font-medium text-[var(--md-text-muted)]">DAC_CV (0 ~ 2.5V)</span>
-                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
-                      {dacCvNum.toFixed(4)} V
-                    </span>
-                  </div>
-                  <div className="mb-2 py-0.5">
-                    <input
-                      type="range"
-                      min={0}
-                      max={2.5}
-                      step={0.005}
-                      value={dacCvNum}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value);
-                        setDacCvNum(v);
-                        setDacCv(v.toFixed(4));
-                      }}
-                      className="m3-slider w-full"
-                      style={
-                        {
-                          '--slider-color': vColor,
-                          background: m3TrackBg(dacCvNum, 0, 2.5, vColor),
-                        } as React.CSSProperties
-                      }
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      value={dacCv}
-                      onChange={(e) => {
-                        setDacCv(e.target.value);
-                        const v = parseFloat(e.target.value);
-                        if (!Number.isNaN(v)) setDacCvNum(Math.max(0, Math.min(2.5, v)));
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          const v = parseFloat(dacCv);
-                          if (Number.isNaN(v)) return notify('请输入合法的 DAC_CV', 'err');
-                          const c = Math.max(0, Math.min(2.5, v));
-                          setDacCvNum(c);
-                          setDacCv(c.toFixed(4));
-                          exec(() => api.setDac(c, undefined));
-                        }
-                      }}
-                      className="h-8 min-w-0 flex-1 rounded-full bg-[var(--md-surface-container)] px-3 text-right font-mono-num text-xs font-semibold outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
-                    />
-                    <button
-                      onClick={() => {
-                        const v = parseFloat(dacCv);
-                        if (Number.isNaN(v)) return notify('请输入合法的 DAC_CV', 'err');
-                        const c = Math.max(0, Math.min(2.5, v));
-                        setDacCvNum(c);
-                        setDacCv(c.toFixed(4));
-                        exec(() => api.setDac(c, undefined));
-                      }}
-                      className="h-8 rounded-full bg-[var(--md-primary)] px-4 text-xs font-semibold text-[var(--md-on-primary)] transition hover:opacity-90 active:scale-95"
-                    >
-                      设 CV
-                    </button>
-                  </div>
-                </div>
-
-                {/* DAC_CC */}
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-xs">
-                    <span className="font-medium text-[var(--md-text-muted)]">DAC_CC (0 ~ 2.5V)</span>
-                    <span className="font-mono-num font-bold text-blue-700 dark:text-blue-400">
-                      {dacCcNum.toFixed(4)} V
-                    </span>
-                  </div>
-                  <div className="mb-2 py-0.5">
-                    <input
-                      type="range"
-                      min={0}
-                      max={2.5}
-                      step={0.005}
-                      value={dacCcNum}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value);
-                        setDacCcNum(v);
-                        setDacCc(v.toFixed(4));
-                      }}
-                      className="m3-slider w-full"
-                      style={
-                        {
-                          '--slider-color': iColor,
-                          background: m3TrackBg(dacCcNum, 0, 2.5, iColor),
-                        } as React.CSSProperties
-                      }
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      value={dacCc}
-                      onChange={(e) => {
-                        setDacCc(e.target.value);
-                        const v = parseFloat(e.target.value);
-                        if (!Number.isNaN(v)) setDacCcNum(Math.max(0, Math.min(2.5, v)));
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          const v = parseFloat(dacCc);
-                          if (Number.isNaN(v)) return notify('请输入合法的 DAC_CC', 'err');
-                          const c = Math.max(0, Math.min(2.5, v));
-                          setDacCcNum(c);
-                          setDacCc(c.toFixed(4));
-                          exec(() => api.setDac(undefined, c));
-                        }
-                      }}
-                      className="h-8 min-w-0 flex-1 rounded-full bg-[var(--md-surface-container)] px-3 text-right font-mono-num text-xs font-semibold outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
-                    />
-                    <button
-                      onClick={() => {
-                        const v = parseFloat(dacCc);
-                        if (Number.isNaN(v)) return notify('请输入合法的 DAC_CC', 'err');
-                        const c = Math.max(0, Math.min(2.5, v));
-                        setDacCcNum(c);
-                        setDacCc(c.toFixed(4));
-                        exec(() => api.setDac(undefined, c));
-                      }}
-                      className="h-8 rounded-full bg-[var(--md-primary)] px-4 text-xs font-semibold text-[var(--md-on-primary)] transition hover:opacity-90 active:scale-95"
-                    >
-                      设 CC
-                    </button>
-                  </div>
-                </div>
-              </div>
+              <DacControlPanel
+                actualCv={telemetry.dac_cv}
+                actualCc={telemetry.dac_cc}
+                dark={dark}
+                notify={notify}
+                onOpenCalib={onOpenCalib}
+              />
             )}
 
             {auxTab === 'diag' && (
-              <div className="space-y-3 pt-1">
-                <p className="text-xs text-[var(--md-text-muted)]">
-                  设置下位机自动遥测推送周期（CMD 0x07）：
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    [100, '高速 100ms'],
-                    [250, '标准 250ms'],
-                    [500, '节能 500ms'],
-                    [0, '停止推送'],
-                  ].map(([ms, label]) => (
+              <div className="space-y-3 pt-0.5">
+                <div>
+                  <p className="mb-1.5 text-xs text-[var(--md-text-muted)]">
+                    自动遥测推送周期（CMD 0x07）：
+                  </p>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[
+                      [100, '100ms'],
+                      [250, '250ms'],
+                      [500, '500ms'],
+                      [0, '停止'],
+                    ].map(([ms, label]) => (
+                      <button
+                        key={String(ms)}
+                        type="button"
+                        onClick={() => exec(() => api.setStream(Number(ms)))}
+                        className="cursor-pointer rounded-full bg-[var(--md-surface-container)] py-1.5 text-xs font-medium text-[var(--md-text)] transition hover:bg-[var(--md-primary-container)] hover:text-[var(--md-on-primary-container)]"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* BLE MTU 读取与协商 */}
+                <div className="rounded-[16px] bg-[var(--md-surface-container)]/60 p-2.5">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--md-text)]">BLE MTU 管理</span>
                     <button
-                      key={String(ms)}
-                      onClick={() => exec(() => api.setStream(Number(ms)))}
-                      className="rounded-full bg-[var(--md-surface-container)] py-2 text-xs font-medium text-[var(--md-text)] transition hover:bg-[var(--md-primary-container)] hover:text-[var(--md-on-primary-container)]"
+                      type="button"
+                      onClick={() =>
+                        exec(async () => {
+                          const res = await api.getBleMtu();
+                          setMtuInput(String(res.ble_mtu));
+                          notify(
+                            `设备 MTU=${res.ble_mtu}B，最大载荷=${res.ble_max_payload}B`,
+                            'ok'
+                          );
+                        })
+                      }
+                      className="cursor-pointer rounded-full bg-[var(--md-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--md-text)] shadow-xs transition hover:bg-[var(--md-primary-container)] hover:text-[var(--md-on-primary-container)]"
                     >
-                      {label}
+                      读取 MTU
                     </button>
-                  ))}
+                  </div>
+
+                  <div className="mb-2 grid grid-cols-3 gap-1.5 text-center font-mono-num">
+                    <div className="rounded-[10px] bg-[var(--md-surface)] px-1.5 py-1">
+                      <div className="text-[10px] text-[var(--md-text-muted)]">设备 ATT_MTU</div>
+                      <div className="text-xs font-bold text-[var(--md-text)]">
+                        {status.connected && status.mode === 'ble' && status.ble_mtu
+                          ? `${status.ble_mtu} B`
+                          : '--'}
+                      </div>
+                    </div>
+                    <div className="rounded-[10px] bg-[var(--md-surface)] px-1.5 py-1">
+                      <div className="text-[10px] text-[var(--md-text-muted)]">最大载荷</div>
+                      <div className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                        {status.connected && status.mode === 'ble' && status.ble_max_payload
+                          ? `${status.ble_max_payload} B`
+                          : '--'}
+                      </div>
+                    </div>
+                    <div className="rounded-[10px] bg-[var(--md-surface)] px-1.5 py-1">
+                      <div className="text-[10px] text-[var(--md-text-muted)]">发送分片</div>
+                      <div className="text-xs font-bold text-[var(--md-primary)]">
+                        {status.connected && status.mode === 'ble' && status.ble_tx_chunk
+                          ? `${status.ble_tx_chunk} B`
+                          : '--'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mb-2 grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMtuInput('23');
+                        exec(async () => {
+                          const res = await api.negotiateBleMtu(23);
+                          notify(`已切换兼容模式：发送分片 ${res.ble_tx_chunk}B`, 'ok');
+                        });
+                      }}
+                      className="cursor-pointer rounded-full bg-[var(--md-surface)] py-1 text-[11px] font-medium text-[var(--md-text)] transition hover:bg-[var(--md-surface-container-high)]"
+                    >
+                      23B (20B 兼容)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exec(async () => {
+                          const res = await api.negotiateBleMtu(undefined);
+                          setMtuInput(String(res.ble_mtu));
+                          notify(
+                            `已启用最大 MTU=${res.ble_mtu}B (分片 ${res.ble_tx_chunk}B)`,
+                            'ok'
+                          );
+                        })
+                      }
+                      className="cursor-pointer rounded-full bg-[var(--md-primary-container)] py-1 text-[11px] font-semibold text-[var(--md-on-primary-container)] transition hover:opacity-90"
+                    >
+                      自动协商最大
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const v = parseInt(mtuInput, 10);
+                      if (Number.isNaN(v) || v < 23 || v > 517) {
+                        return notify('请输入 23 ~ 517 之间的 ATT_MTU', 'err');
+                      }
+                      exec(async () => {
+                        const res = await api.negotiateBleMtu(v);
+                        notify(
+                          res.clamped
+                            ? `设备上限 ${res.ble_mtu}B，已按 ${res.ble_tx_chunk}B 分片`
+                            : `MTU=${res.ble_mtu}B，发送分片=${res.ble_tx_chunk}B`,
+                          'ok'
+                        );
+                      });
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={mtuInput}
+                      onChange={(e) => setMtuInput(e.target.value)}
+                      placeholder="23~517"
+                      className="h-7 min-w-0 flex-1 rounded-full bg-[var(--md-surface)] px-3 text-right font-mono-num text-xs font-semibold text-[var(--md-text)] outline-none focus:ring-2 focus:ring-[var(--md-primary)]"
+                    />
+                    <button
+                      type="submit"
+                      className="h-7 shrink-0 cursor-pointer rounded-full bg-[var(--md-primary)] px-3 text-xs font-semibold text-[var(--md-on-primary)] transition hover:opacity-90"
+                    >
+                      协商/应用
+                    </button>
+                  </form>
                 </div>
               </div>
             )}

@@ -21,7 +21,7 @@ typedef enum
 
 /* 硬件标定参数（可按实测板卡微调） */
 #define ADC_VDDA_MV                 3300U   /* VDDA 参考电压 (mV) */
-#define ADC_VOUT_DIV_NUM            25U     /* 输出电压分压比分子: (120k+120k+10k)/10k = 25 */
+#define ADC_VOUT_DIV_NUM            31U     /* 输出电压分压比分子: (150k+150k+10k)/10k = 31 */
 #define ADC_VOUT_DIV_DEN            1U
 
 /* 电流灵敏度 (uV/mA，即 mV/A)：

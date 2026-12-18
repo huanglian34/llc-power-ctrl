@@ -1,0 +1,8 @@
+{
+    "debug.hideSlowPreLaunchWarning": true,
+    "debug.showInStatusBar": "never",
+    "clangd.arguments": [
+        "--compile-commands-dir=d:\\Desktop\\LLC\\llc-power-ctrl\\DAC\\MDK-ARM\\out\\DAC\\DAC"
+    ],
+    "cmsis-csolution.autoDebugLaunch": true
+}

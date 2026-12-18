@@ -5,5 +5,8 @@
         "--header-insertion=never",
         "--completion-style=detailed",
         "-j=4"
-    ]
+    ],
+    "terminal.integrated.env.windows": {
+        "CMSIS_PACK_ROOT": "D:\\Software\\MDK529"
+    }
 }

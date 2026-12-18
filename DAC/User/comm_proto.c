@@ -2,6 +2,7 @@
 #include "adc_monitor.h"
 #include "ble_ch9141.h"
 #include "fan_ctrl.h"
+#include "param_store.h"
 #include "power_ctrl.h"
 #include "pwm_dac.h"
 #include "usart.h"
@@ -55,6 +56,9 @@ static PortCtx_t         s_port[COMM_PORT_COUNT];
 
 /* ======================== 基础工具函数 ======================== */
 
+/**
+ * @brief  保存 PRIMASK 并关闭全局中断（极短临界区保护）
+ */
 static uint32_t irq_save_disable(void)
 {
     uint32_t primask = __get_PRIMASK();
@@ -62,6 +66,9 @@ static uint32_t irq_save_disable(void)
     return primask;
 }
 
+/**
+ * @brief  按先前保存的 PRIMASK 恢复中断状态
+ */
 static void irq_restore(uint32_t primask)
 {
     if (primask == 0U)
@@ -70,6 +77,9 @@ static void irq_restore(uint32_t primask)
     }
 }
 
+/**
+ * @brief  计算 Modbus CRC16 校验值（多项式 0xA001，初值 0xFFFF）
+ */
 static uint16_t crc16_modbus(const uint8_t *data, uint16_t len)
 {
     uint16_t crc = 0xFFFFU;
@@ -91,11 +101,17 @@ static uint16_t crc16_modbus(const uint8_t *data, uint16_t len)
     return crc;
 }
 
+/**
+ * @brief  按小端序 (Little-Endian) 从字节流读取 uint16_t
+ */
 static uint16_t rd_u16_le(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8U));
 }
 
+/**
+ * @brief  按小端序 (Little-Endian) 从字节流读取 int32_t
+ */
 static int32_t rd_i32_le(const uint8_t *p)
 {
     uint32_t v = (uint32_t)p[0]
@@ -105,12 +121,18 @@ static int32_t rd_i32_le(const uint8_t *p)
     return (int32_t)v;
 }
 
+/**
+ * @brief  按小端序 (Little-Endian) 将 uint16_t 写入字节流
+ */
 static void wr_u16_le(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v & 0xFFU);
     p[1] = (uint8_t)((v >> 8U) & 0xFFU);
 }
 
+/**
+ * @brief  按小端序 (Little-Endian) 将 int32_t 写入字节流
+ */
 static void wr_i32_le(uint8_t *p, int32_t v)
 {
     uint32_t u = (uint32_t)v;
@@ -122,6 +144,9 @@ static void wr_i32_le(uint8_t *p, int32_t v)
 
 /* ======================== USART1 DMA 非阻塞发送 ======================== */
 
+/**
+ * @brief  从 USART1 发送环形缓冲取出一块连续数据并启动 DMA1_Ch4 非阻塞发送
+ */
 static void uart1_tx_kick(void)
 {
     uint16_t tail;
@@ -135,6 +160,7 @@ static void uart1_tx_kick(void)
         return;
     }
 
+    /* 取从 tail 到 head（或数组末尾）的最大连续块长，发完再由 TxCplt 续发剩余 */
     tail = s_u1_tx_tail;
     head = s_u1_tx_head;
     chunk = (head > tail) ? (head - tail) : (UART1_TX_RING_SIZE - tail);
@@ -149,6 +175,9 @@ static void uart1_tx_kick(void)
     }
 }
 
+/**
+ * @brief  将待发数据写入 USART1 发送环形队列并触发 DMA 发送（满时丢弃不阻塞）
+ */
 static void uart1_send_bytes(const uint8_t *data, uint16_t len)
 {
     uint32_t primask = irq_save_disable();
@@ -167,6 +196,13 @@ static void uart1_send_bytes(const uint8_t *data, uint16_t len)
     uart1_tx_kick();
 }
 
+/**
+ * @brief  封装二进制协议帧 (AA 55 LEN CMD PAYLOAD CRC16_LE) 并按端口路由发送
+ * @param  port    目标通道 (COMM_PORT_UART1 / COMM_PORT_BLE)
+ * @param  cmd     命令字
+ * @param  payload 载荷首地址
+ * @param  len     载荷长度 (0 ~ PROTO_MAX_PAYLOAD)
+ */
 static void send_frame(CommPort_t port, uint8_t cmd, const uint8_t *payload, uint8_t len)
 {
     if (len > PROTO_MAX_PAYLOAD)
@@ -185,6 +221,7 @@ static void send_frame(CommPort_t port, uint8_t cmd, const uint8_t *payload, uin
         buf[4U + i] = payload[i];
     }
 
+    /* CRC16 覆盖 LEN + CMD + PAYLOAD */
     uint16_t crc = crc16_modbus(&buf[2], (uint16_t)(2U + len));
     wr_u16_le(&buf[4U + len], crc);
 
@@ -201,17 +238,24 @@ static void send_frame(CommPort_t port, uint8_t cmd, const uint8_t *payload, uin
 
 /* ======================== 上行帧构造 ======================== */
 
+/**
+ * @brief  发送通用应答帧 (0x80 ACK)：回传原命令字与错误码
+ */
 static void send_ack(CommPort_t port, uint8_t req_cmd, uint8_t err)
 {
     uint8_t p[2] = {req_cmd, err};
     send_frame(port, CMD_RESP_ACK, p, 2U);
 }
 
+/**
+ * @brief  打包并发送实时遥测帧 (0x81，14 字节载荷：VOUT/IOUT/DAC/双路温度/状态标志/风扇)
+ */
 static void send_telemetry(CommPort_t port)
 {
     uint8_t p[14];
     const AdcMeasure_t *m = ADC_Monitor_GetData();
 
+    /* 电压/电流按协议缩放为 10mV / 10mA 单位四舍五入打包 */
     uint16_t vout_10mv = (uint16_t)((m->vout_mv + 5U) / 10U);
     uint16_t iout_10ma = (uint16_t)((m->iout_ma + 5U) / 10U);
     uint8_t  flags = (uint8_t)((uint8_t)Power_GetState() & 0x03U);
@@ -235,6 +279,9 @@ static void send_telemetry(CommPort_t port)
     send_frame(port, CMD_RESP_TELEMETRY, p, 14U);
 }
 
+/**
+ * @brief  打包并发送设备信息与诊断帧 (0x83：协议/固件版本、量程、DAC 回采、电流零偏)
+ */
 static void send_device_info(CommPort_t port)
 {
     uint8_t p[14];
@@ -252,6 +299,9 @@ static void send_device_info(CommPort_t port)
     send_frame(port, CMD_RESP_DEVICE_INFO, p, 14U);
 }
 
+/**
+ * @brief  发送参数查询应答帧 (0x82)：回传参数 ID 及 32 位有符号当前值
+ */
 static void send_param_resp(CommPort_t port, uint8_t param_id, int32_t value)
 {
     uint8_t p[5];
@@ -260,6 +310,9 @@ static void send_param_resp(CommPort_t port, uint8_t param_id, int32_t value)
     send_frame(port, CMD_RESP_PARAM, p, 5U);
 }
 
+/**
+ * @brief  发送 6 路 12-bit 滤波后 ADC 原始值帧 (0x85，12 字节载荷)
+ */
 static void send_adc_raw(CommPort_t port)
 {
     uint8_t p[ADC_CH_COUNT * 2U];
@@ -274,6 +327,9 @@ static void send_adc_raw(CommPort_t port)
 
 /* ======================== 下行命令分发 ======================== */
 
+/**
+ * @brief  解析并执行已通过 CRC16 校验的下行协议帧，并按命令规范回复 ACK 或数据帧
+ */
 static void handle_frame(CommPort_t port, uint8_t cmd, const uint8_t *p, uint8_t len)
 {
     switch (cmd)
@@ -386,6 +442,17 @@ static void handle_frame(CommPort_t port, uint8_t cmd, const uint8_t *p, uint8_t
             {
                 send_adc_raw(port);
             }
+            else if (p[0] == SYS_ACT_SAVE_CALIB)
+            {
+                uint8_t ok = ParamStore_Save();
+                send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_FAULT_LOCK);
+            }
+            else if (p[0] == SYS_ACT_RESET_CALIB)
+            {
+                uint8_t ok = ParamStore_ResetCalib();
+                send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_FAULT_LOCK);
+                send_telemetry(port);
+            }
             else
             {
                 send_ack(port, cmd, PROTO_ERR_BAD_PARAM);
@@ -424,6 +491,10 @@ static void handle_frame(CommPort_t port, uint8_t cmd, const uint8_t *p, uint8_t
                 case PARAM_OTP_LIMIT_01C:   send_param_resp(port, p[0], (int32_t)Power_GetOtpLimit01C()); break;
                 case PARAM_ISENSE_MV_PER_A: send_param_resp(port, p[0], (int32_t)ADC_Monitor_GetIsenseMvPerA()); break;
                 case PARAM_VDDA_MV:         send_param_resp(port, p[0], (int32_t)ADC_Monitor_GetVddaMv()); break;
+                case PARAM_DAC_CV_GAIN:     send_param_resp(port, p[0], (int32_t)PWM_DAC_GetGainX10000(PWM_DAC_CH_CV)); break;
+                case PARAM_DAC_CV_OFFSET:   send_param_resp(port, p[0], (int32_t)PWM_DAC_GetOffset01Mv(PWM_DAC_CH_CV)); break;
+                case PARAM_DAC_CC_GAIN:     send_param_resp(port, p[0], (int32_t)PWM_DAC_GetGainX10000(PWM_DAC_CH_CC)); break;
+                case PARAM_DAC_CC_OFFSET:   send_param_resp(port, p[0], (int32_t)PWM_DAC_GetOffset01Mv(PWM_DAC_CH_CC)); break;
                 default:                    send_ack(port, cmd, PROTO_ERR_BAD_PARAM); break;
             }
             break;
@@ -444,6 +515,10 @@ static void handle_frame(CommPort_t port, uint8_t cmd, const uint8_t *p, uint8_t
                     case PARAM_OTP_LIMIT_01C:   ok = Power_SetOtpLimit01C((int16_t)val); break;
                     case PARAM_ISENSE_MV_PER_A: if (val >= 0) ok = ADC_Monitor_SetIsenseMvPerA((uint16_t)val); break;
                     case PARAM_VDDA_MV:         if (val >= 0) ok = ADC_Monitor_SetVddaMv((uint16_t)val); break;
+                    case PARAM_DAC_CV_GAIN:     if (val >= 0 && val <= 65535) ok = PWM_DAC_SetGainX10000(PWM_DAC_CH_CV, (uint16_t)val); break;
+                    case PARAM_DAC_CV_OFFSET:   if (val >= -32768 && val <= 32767) ok = PWM_DAC_SetOffset01Mv(PWM_DAC_CH_CV, (int16_t)val); break;
+                    case PARAM_DAC_CC_GAIN:     if (val >= 0 && val <= 65535) ok = PWM_DAC_SetGainX10000(PWM_DAC_CH_CC, (uint16_t)val); break;
+                    case PARAM_DAC_CC_OFFSET:   if (val >= -32768 && val <= 32767) ok = PWM_DAC_SetOffset01Mv(PWM_DAC_CH_CC, (int16_t)val); break;
                     default:                    ok = 0U; break;
                 }
                 send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_BAD_PARAM);
@@ -458,10 +533,17 @@ static void handle_frame(CommPort_t port, uint8_t cmd, const uint8_t *p, uint8_t
 
 /* ======================== 字节流帧解析状态机 ======================== */
 
+/**
+ * @brief  逐字节驱动指定端口的协议帧解析状态机（支持帧间超时自动复位与 CRC16 校验）
+ * @param  port 来源端口 (UART1 / BLE)
+ * @param  b    新收到的 1 字节
+ * @param  now  当前毫秒时间戳
+ */
 static void parse_byte(CommPort_t port, uint8_t b, uint32_t now)
 {
     PortCtx_t *ctx = &s_port[port];
 
+    /* 帧内字节间隔超时则丢弃半截残帧，防止状态机永久卡死 */
     if (ctx->state != PARSE_SOF0 && (now - ctx->last_byte_tick) > FRAME_TIMEOUT_MS)
     {
         ctx->state = PARSE_SOF0;
@@ -548,6 +630,9 @@ static void parse_byte(CommPort_t port, uint8_t b, uint32_t now)
 
 /* ======================== 初始化与主循环 ======================== */
 
+/**
+ * @brief  初始化双通道通信协议栈并启动 USART1 循环 DMA + IDLE 接收
+ */
 void Comm_Init(void)
 {
     uint32_t now = HAL_GetTick();
@@ -574,6 +659,9 @@ void Comm_Init(void)
     HAL_UARTEx_ReceiveToIdle_DMA(&huart1, s_u1_rx_dma_buf, UART1_RX_DMA_SIZE);
 }
 
+/**
+ * @brief  通信协议主循环调度任务（非阻塞）：排空双路接收缓冲、解析命令并定时推送遥测
+ */
 void Comm_Process(void)
 {
     uint32_t now = HAL_GetTick();
@@ -587,7 +675,7 @@ void Comm_Process(void)
         parse_byte(COMM_PORT_UART1, b, now);
     }
 
-    /* 2. 处理 USART2 (BLE) 中断环形接收缓冲 */
+    /* 2. 处理 USART2 (BLE) DMA 循环接收缓冲 */
     uint8_t ble_b = 0U;
     while (BLE_ReadByte(&ble_b) != 0U)
     {
@@ -609,14 +697,24 @@ void Comm_Process(void)
 
 /* ======================== HAL UART 统一回调分发 ======================== */
 
+/**
+ * @brief  HAL UART 空闲/半满/全满接收回调：分别更新 USART1 与 USART2(BLE) DMA 写指针
+ */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
     if (huart->Instance == USART1)
     {
         s_u1_rx_wr_pos = (uint16_t)(Size % UART1_RX_DMA_SIZE);
     }
+    else if (huart->Instance == USART2)
+    {
+        BLE_OnRxEventISR(Size);
+    }
 }
 
+/**
+ * @brief  HAL UART DMA 发送完成回调：推进发送环形队列尾指针并续发下一段
+ */
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART1)
@@ -631,14 +729,9 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
     }
 }
 
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
-{
-    if (huart->Instance == USART2)
-    {
-        BLE_OnRxCpltISR();
-    }
-}
-
+/**
+ * @brief  HAL UART 错误回调：清除溢出标志并自动重启对应端口的循环 DMA 接收
+ */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART1)
