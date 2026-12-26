@@ -79,15 +79,16 @@ class _AnimatedTabStackState extends State<AnimatedTabStack>
             offstage: i != widget.index,
             child: TickerMode(
               enabled: i == widget.index,
-              child: i == widget.index
-                  ? FadeTransition(
-                      opacity: _fade,
-                      child: SlideTransition(
-                        position: _slide,
-                        child: widget.children[i],
-                      ),
-                    )
-                  : widget.children[i],
+              child: FadeTransition(
+                opacity:
+                    i == widget.index ? _fade : kAlwaysCompleteAnimation,
+                child: SlideTransition(
+                  position: i == widget.index
+                      ? _slide
+                      : const AlwaysStoppedAnimation<Offset>(Offset.zero),
+                  child: widget.children[i],
+                ),
+              ),
             ),
           ),
       ],

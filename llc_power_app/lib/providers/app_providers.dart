@@ -4,6 +4,7 @@ export '../data/repositories/update_repository.dart';
 export '../data/session/power_session.dart';
 export '../models/power_models.dart';
 export 'connection_provider.dart';
+export 'control_provider.dart';
 export 'logs_provider.dart';
 export 'params_provider.dart';
 export 'session_provider.dart';

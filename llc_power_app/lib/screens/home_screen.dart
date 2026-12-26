@@ -14,8 +14,9 @@ import '../widgets/update_dialog.dart';
 import 'calib_tab.dart';
 import 'dashboard_tab.dart';
 import 'debug_tab.dart';
+import 'settings_screen.dart';
 
-const String kAppVersion = 'v1.0.0 (Build 1)';
+const String kAppVersion = 'v1.0.2 (Build 3)';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -40,9 +41,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (!mounted) return;
     final hasNew =
         await ref.read(updateProvider.notifier).checkForUpdate(silent: true);
-    if (hasNew && mounted) {
-      await showUpdateDialog(context);
+    if (!hasNew || !mounted) return;
+
+    // Never cover the emergency OFF button with a modal while output is active.
+    if (ref.read(telemetryProvider).raw.isRunning) {
+      final tag = ref.read(updateProvider).latestRelease?.tagName ?? '';
+      showAppToast(context, '发现新版本 $tag，请关闭输出后在「设置」中更新');
+      return;
     }
+    await showUpdateDialog(context);
   }
 
   Future<void> _manualCheckUpdate(BuildContext context) async {
@@ -392,243 +399,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
-  void _showThemeSheet(BuildContext context) {
-    showShadSheet<void>(
-      context: context,
-      side: ShadSheetSide.bottom,
-      builder: (ctx) {
-        return Consumer(
-          builder: (_, sheetRef, _) {
-            final settings = sheetRef.watch(settingsProvider);
-            final settingsNotifier = sheetRef.read(settingsProvider.notifier);
-            final shadCs = ShadTheme.of(ctx).colorScheme;
-            return ShadSheet(
-              title: const Text('外观、主题与安全设置'),
-              description: const Text('所有偏好设置将自动保存在本地'),
-              child: Padding(
-                padding: const EdgeInsets.only(top: 12, bottom: 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          settings.darkMode
-                              ? LucideIcons.moon
-                              : LucideIcons.sun,
-                          size: 16,
-                          color: shadCs.mutedForeground,
-                        ),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text('深色模式',
-                              style: TextStyle(
-                                  fontSize: 13, fontWeight: FontWeight.w600)),
-                        ),
-                        ShadSwitch(
-                          value: settings.darkMode,
-                          onChanged: (_) => settingsNotifier.toggleDarkMode(),
-                        ),
-                      ],
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
-                      child: ShadSeparator.horizontal(),
-                    ),
-                    Row(
-                      children: [
-                        Icon(
-                          settings.safeOutputGuard
-                              ? LucideIcons.shieldCheck
-                              : LucideIcons.shieldOff,
-                          size: 16,
-                          color: shadCs.mutedForeground,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text('高压输出防误触保护',
-                                  style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600)),
-                              Text(
-                                '开启 ON 时需二次确认；关闭 OFF 始终一键急停',
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    color: shadCs.mutedForeground),
-                              ),
-                            ],
-                          ),
-                        ),
-                        ShadSwitch(
-                          value: settings.safeOutputGuard,
-                          onChanged: (_) =>
-                              settingsNotifier.toggleSafeOutputGuard(),
-                        ),
-                      ],
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
-                      child: ShadSeparator.horizontal(),
-                    ),
-                    Row(
-                      children: [
-                        const Text('读数显示滤波',
-                            style: TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w600)),
-                        const Spacer(),
-                        for (final entry in [
-                          (DisplayFilterMode.off, '原始'),
-                          (DisplayFilterMode.balanced, '标准'),
-                          (DisplayFilterMode.steady, '强稳'),
-                        ]) ...[
-                          const SizedBox(width: 4),
-                          if (settings.displayFilterMode == entry.$1)
-                            ShadButton(
-                              size: ShadButtonSize.sm,
-                              height: 28,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 10),
-                              onPressed: () => settingsNotifier
-                                  .setDisplayFilterMode(entry.$1),
-                              child: Text(entry.$2,
-                                  style: const TextStyle(fontSize: 11)),
-                            )
-                          else
-                            ShadButton.outline(
-                              size: ShadButtonSize.sm,
-                              height: 28,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 10),
-                              onPressed: () => settingsNotifier
-                                  .setDisplayFilterMode(entry.$1),
-                              child: Text(entry.$2,
-                                  style: const TextStyle(fontSize: 11)),
-                            ),
-                        ],
-                      ],
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
-                      child: ShadSeparator.horizontal(),
-                    ),
-                    const Text('界面风格与主题色',
-                        style: TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: kSeedOptions.map((opt) {
-                        final selected = settings.seedTheme == opt.seed;
-                        final dot = Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            color: opt.color,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: shadCs.border,
-                              width: 1,
-                            ),
-                          ),
-                        );
-                        return selected
-                            ? ShadButton(
-                                size: ShadButtonSize.sm,
-                                height: 32,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 10),
-                                leading: dot,
-                                onPressed: () =>
-                                    settingsNotifier.setSeedTheme(opt.seed),
-                                child: Text(opt.title,
-                                    style: const TextStyle(fontSize: 12)),
-                              )
-                            : ShadButton.outline(
-                                size: ShadButtonSize.sm,
-                                height: 32,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 10),
-                                leading: dot,
-                                onPressed: () =>
-                                    settingsNotifier.setSeedTheme(opt.seed),
-                                child: Text(opt.title,
-                                    style: const TextStyle(fontSize: 12)),
-                              );
-                      }).toList(),
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
-                      child: ShadSeparator.horizontal(),
-                    ),
-                    Consumer(
-                      builder: (ctx, updateRef, _) {
-                        final upd = updateRef.watch(updateProvider);
-                        final checking = upd.status == UpdateStatus.checking;
-                        return Row(
-                          children: [
-                            Icon(
-                              LucideIcons.refreshCw,
-                              size: 16,
-                              color: shadCs.mutedForeground,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text('软件更新 (GitHub)',
-                                      style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600)),
-                                  Text(
-                                    upd.hasUpdate && upd.latestRelease != null
-                                        ? '发现新版本 ${upd.latestRelease!.tagName}（当前 v${upd.currentVersion}）'
-                                        : '当前版本 v${upd.currentVersion}',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: upd.hasUpdate
-                                          ? shadCs.primary
-                                          : shadCs.mutedForeground,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            ShadButton.outline(
-                              size: ShadButtonSize.sm,
-                              height: 30,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 10),
-                              enabled: !checking,
-                              onPressed: () {
-                                Navigator.of(ctx).pop();
-                                _manualCheckUpdate(context);
-                              },
-                              child: Text(
-                                checking
-                                    ? '检查中...'
-                                    : upd.hasUpdate
-                                        ? '查看更新'
-                                        : '检查更新',
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+  void _openSettings(BuildContext context) {
+    unawaited(
+      SettingsScreen.open(
+        context,
+        onCheckUpdate: _manualCheckUpdate,
+        onShowSystemInfo: _showSystemInfoDialog,
+      ),
     );
   }
 
@@ -796,25 +573,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ),
                   const SizedBox(height: 8),
                   IconButton.filledTonal(
-                    tooltip: settings.safeOutputGuard
-                        ? '高压输出防误触：已开启（点击关闭）'
-                        : '高压输出防误触：已关闭（点击开启）',
-                    onPressed: settingsNotifier.toggleSafeOutputGuard,
-                    icon: Icon(
-                      settings.safeOutputGuard
-                          ? Icons.verified_user
-                          : Icons.shield_outlined,
-                      size: 18,
-                      color: settings.safeOutputGuard ? cs.primary : null,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  IconButton.filledTonal(
                     tooltip: settings.darkMode ? '切换到浅色模式' : '切换到深色模式',
                     onPressed: settingsNotifier.toggleDarkMode,
                     icon: Icon(
                         settings.darkMode ? Icons.light_mode : Icons.dark_mode,
                         size: 18),
+                  ),
+                  const SizedBox(height: 8),
+                  IconButton.filledTonal(
+                    tooltip: '设置',
+                    onPressed: () => _openSettings(context),
+                    icon: const Icon(Icons.settings_outlined, size: 18),
                   ),
                   const SizedBox(height: 8),
                   Consumer(
@@ -1420,19 +1189,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             },
           ),
           Consumer(
-            builder: (context, ref, _) {
-              final darkMode = ref.watch(
-                settingsProvider.select((s) => s.darkMode),
+            builder: (_, updateRef, _) {
+              final hasUpdate = updateRef.watch(
+                updateProvider.select((u) => u.hasUpdate),
               );
               return IconButton(
                 visualDensity: VisualDensity.compact,
-                tooltip: '外观与安全设置',
-                icon: Icon(
-                    darkMode
-                        ? Icons.light_mode_outlined
-                        : Icons.palette_outlined,
-                    size: 19),
-                onPressed: () => _showThemeSheet(context),
+                tooltip: hasUpdate ? '设置（有新版本可用）' : '设置',
+                icon: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    const Icon(Icons.settings_outlined, size: 19),
+                    if (hasUpdate)
+                      Positioned(
+                        right: -2,
+                        top: -2,
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF10B981),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                onPressed: () => _openSettings(context),
               );
             },
           ),

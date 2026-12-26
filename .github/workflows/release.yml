@@ -60,14 +60,184 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Generate latest.json manifests with SHA-256
+        id: manifest
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+          GC_REPO: lian56/llc-power-app-releases
+        run: |
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, subprocess
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          gh_repo = os.environ["GH_REPO"]
+          gc_repo = os.environ["GC_REPO"]
+          assets_dir = Path("release-assets")
+
+          # Extract brief changelog since previous tag (fallback to recent commits)
+          try:
+              prev = subprocess.check_output(
+                  ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+                  stderr=subprocess.DEVNULL, text=True
+              ).strip()
+              rng = f"{prev}..{tag}"
+          except Exception:
+              rng = "-n 10"
+          cmd = ["git", "log", "--pretty=format:- %s"]
+          if rng == "-n 10":
+              cmd += ["-n", "10", tag]
+          else:
+              cmd.append(rng)
+          notes = subprocess.check_output(cmd, text=True).strip()
+          if not notes:
+              notes = f"Release {tag}"
+
+          published_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+          def sha256_file(p: Path) -> str:
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          files = sorted(
+              p for p in assets_dir.iterdir()
+              if p.is_file() and p.suffix in {".apk", ".zip", ".exe"}
+          )
+
+          def build_manifest(html_url: str, base_dl: str) -> dict:
+              return {
+                  "tag_name": tag,
+                  "name": tag,
+                  "body": notes,
+                  "published_at": published_at,
+                  "html_url": html_url,
+                  "assets": [
+                      {
+                          "name": p.name,
+                          "size": p.stat().st_size,
+                          "sha256": sha256_file(p),
+                          "download_url": f"{base_dl}/{p.name}",
+                      }
+                      for p in files
+                  ],
+              }
+
+          gh_manifest = build_manifest(
+              f"https://github.com/{gh_repo}/releases/tag/{tag}",
+              f"https://github.com/{gh_repo}/releases/download/{tag}",
+          )
+          gc_manifest = build_manifest(
+              f"https://gitcode.com/{gc_repo}/releases/{tag}",
+              f"https://gitcode.com/{gc_repo}/releases/download/{tag}",
+          )
+
+          (assets_dir / "latest.json").write_text(
+              json.dumps(gh_manifest, ensure_ascii=False, indent=2),
+              encoding="utf-8",
+          )
+          Path("latest.gitcode.json").write_text(
+              json.dumps(gc_manifest, ensure_ascii=False, indent=2),
+              encoding="utf-8",
+          )
+          Path("release_notes.md").write_text(notes + "\n", encoding="utf-8")
+          print(f"Generated manifests for {tag} with {len(files)} binaries.")
+          PY
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: release_notes.md
           files: |
             release-assets/*.apk
             release-assets/*.zip
+            release-assets/latest.json
+
+      - name: Sync release to GitCode (lian56/llc-power-app-releases)
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          GC_REPO: lian56/llc-power-app-releases
+        run: |
+          if [ -z "${GITCODE_TOKEN:-}" ]; then
+            echo "GITCODE_TOKEN secret not set; skipping GitCode mirror sync."
+            exit 0
+          fi
+
+          # Prepare GitCode-specific latest.json for upload
+          mkdir -p gitcode-upload
+          cp latest.gitcode.json gitcode-upload/latest.json
+          cp release-assets/*.apk release-assets/*.zip gitcode-upload/
+
+          python3 - <<'PY'
+          import json, os, subprocess, urllib.error, urllib.request
+          from pathlib import Path
+
+          token = os.environ["GITCODE_TOKEN"]
+          tag = os.environ["TAG"]
+          repo = os.environ["GC_REPO"]
+          api_base = f"https://api.gitcode.com/api/v5/repos/{repo}"
+          notes = Path("release_notes.md").read_text(encoding="utf-8").strip()
+
+          def api_json(method: str, path: str, body: dict | None = None):
+              url = f"{api_base}{path}"
+              data = json.dumps(body).encode("utf-8") if body is not None else None
+              headers = {
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/json",
+                  "User-Agent": "llc-power-release-sync/1.0",
+              }
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  raw = resp.read().decode("utf-8")
+                  return json.loads(raw) if raw.strip() else {}
+
+          # 1. Create release (ignore if tag release already exists)
+          try:
+              api_json("POST", "/releases", {
+                  "tag_name": tag,
+                  "name": tag,
+                  "body": notes,
+                  "prerelease": False,
+              })
+              print(f"Created GitCode release {tag}")
+          except urllib.error.HTTPError as e:
+              if e.code in (400, 409, 422):
+                  print(f"GitCode release {tag} already exists (HTTP {e.code}), continuing asset upload.")
+              else:
+                  raise
+
+          # 2. Upload each file using GitCode's two-step presigned URL API
+          # Note: `-H Expect:` prevents curl from hanging on file.gitcode.com PUT uploads.
+          for path in sorted(Path("gitcode-upload").iterdir()):
+              if not path.is_file():
+                  continue
+              print(f"Requesting upload_url for {path.name} ...")
+              info = api_json("GET", f"/releases/{tag}/upload_url?file_name={path.name}")
+              upload_url = info.get("url")
+              if not upload_url:
+                  raise RuntimeError(f"Missing upload_url for {path.name}")
+              cmd = [
+                  "curl", "-fsS", "--retry", "2", "--connect-timeout", "15",
+                  "--max-time", "600", "-X", "PUT", "-H", "Expect:",
+                  "-T", str(path),
+              ]
+              for hk, hv in (info.get("headers") or {}).items():
+                  cmd += ["-H", f"{hk}: {hv}"]
+              cmd.append(upload_url)
+              subprocess.check_call(cmd)
+              print(f"Uploaded {path.name} ({path.stat().st_size} bytes)")
+          PY

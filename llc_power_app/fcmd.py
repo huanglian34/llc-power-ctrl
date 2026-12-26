@@ -18,14 +18,17 @@ LLC 数控电源上位机 Flutter 快捷命令工具 (fcmd.py)
        python fcmd.py devices      # 查看已连接设备
        python fcmd.py release      # 一键升版本号 + 提交 + 打 Tag 触发 GitHub 自动打包
        python fcmd.py gh           # 查看 GitHub Actions 打包进度
+       python fcmd.py backup       # 按 .gitignore 排除构建/缓存文件生成干净备份压缩包
 """
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
@@ -193,6 +196,57 @@ def act_gh_status() -> int:
     return run_cmd("gh run list --limit 5", cwd=REPO_DIR)
 
 
+def act_backup_zip() -> int:
+    """按各级 .gitignore 规则自动排除构建产物/缓存，生成干净的源码备份 zip。"""
+    cur_ver, _ = read_pubspec_version()
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    zip_name = f"{REPO_DIR.name}_backup_v{cur_ver}_{ts}.zip"
+    out_zip = REPO_DIR.parent / zip_name
+
+    print(f"\n{C_CYAN}▶ 正在按 .gitignore 规则扫描项目文件...{C_RESET}")
+    proc = subprocess.run(
+        ["git", "ls-files", "-co", "--exclude-standard", "-z"],
+        cwd=str(REPO_DIR),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        print(f"{C_RED}✘ 扫描文件失败: {err}{C_RESET}")
+        return proc.returncode
+
+    rel_paths = [
+        p for p in proc.stdout.decode("utf-8", errors="surrogateescape").split("\0") if p
+    ]
+
+    file_count = 0
+    total_raw_bytes = 0
+    try:
+        with zipfile.ZipFile(
+            out_zip, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+        ) as zf:
+            for rel in rel_paths:
+                abs_path = REPO_DIR / rel
+                if not abs_path.is_file():
+                    continue
+                arcname = f"{REPO_DIR.name}/{rel}"
+                zf.write(abs_path, arcname=arcname)
+                file_count += 1
+                total_raw_bytes += abs_path.stat().st_size
+    except Exception as e:
+        if out_zip.exists():
+            out_zip.unlink(missing_ok=True)
+        print(f"{C_RED}✘ 打包失败: {e}{C_RESET}")
+        return 1
+
+    zip_mb = out_zip.stat().st_size / (1024 * 1024)
+    raw_mb = total_raw_bytes / (1024 * 1024)
+    print(f"{C_GREEN}✔ 备份完成！已按 .gitignore 自动排除构建缓存与 .git 目录{C_RESET}")
+    print(f"{C_GREEN}📦 文件数: {file_count} 个 (原始 {raw_mb:.2f} MB → 压缩后 {zip_mb:.2f} MB){C_RESET}")
+    print(f"{C_GREEN}📁 路径: {out_zip}{C_RESET}")
+    return 0
+
+
 def act_release(arg_ver: str | None = None) -> int:
     cur_ver, cur_build = read_pubspec_version()
     parts = [int(x) for x in cur_ver.split(".")]
@@ -259,6 +313,7 @@ MENU: list[tuple[str, str, str, object]] = [
     ("13", "devices", "查看已连接设备 (flutter devices)", act_devices),
     ("14", "release", "一键发版到 GitHub (升版本 + 推 Tag 自动打包)", act_release),
     ("15", "gh", "查看 GitHub Actions 云端打包进度", act_gh_status),
+    ("16", "backup", "按 .gitignore 排除无关文件并生成备份 ZIP", act_backup_zip),
 ]
 
 

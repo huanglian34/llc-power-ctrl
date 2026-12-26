@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:open_filex/open_filex.dart';
@@ -9,16 +10,34 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../models/power_models.dart';
+
 class ReleaseAsset {
   final String name;
   final String downloadUrl;
   final int sizeBytes;
+  final String? sha256;
+  final List<String> fallbackUrls;
 
   const ReleaseAsset({
     required this.name,
     required this.downloadUrl,
     required this.sizeBytes,
+    this.sha256,
+    this.fallbackUrls = const [],
   });
+
+  List<String> get candidateUrls {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final u in [downloadUrl, ...fallbackUrls]) {
+      final trimmed = u.trim();
+      if (trimmed.isNotEmpty && seen.add(trimmed)) {
+        out.add(trimmed);
+      }
+    }
+    return out;
+  }
 }
 
 class ReleaseInfo {
@@ -29,6 +48,7 @@ class ReleaseInfo {
   final DateTime? publishedAt;
   final String htmlUrl;
   final ReleaseAsset? matchedAsset;
+  final String sourceLabel;
 
   const ReleaseInfo({
     required this.tagName,
@@ -38,6 +58,7 @@ class ReleaseInfo {
     required this.publishedAt,
     required this.htmlUrl,
     required this.matchedAsset,
+    this.sourceLabel = 'GitCode 国内源',
   });
 }
 
@@ -52,7 +73,26 @@ class UpdateRepository {
       'https://github.com/$kGithubOwner/$kGithubRepo/releases/latest/download/latest.json';
   static const String kReleasesPageUrl =
       'https://github.com/$kGithubOwner/$kGithubRepo/releases';
+
+  static const String kGitcodeOwner = 'lian56';
+  static const String kGitcodeRepo = 'llc-power-app-releases';
+  static const String kGitcodeLatestReleaseApi =
+      'https://api.gitcode.com/api/v5/repos/$kGitcodeOwner/$kGitcodeRepo/releases/latest';
+  static const String kGitcodeReleasesPageUrl =
+      'https://gitcode.com/$kGitcodeOwner/$kGitcodeRepo/releases';
+
+  /// Verified public GitHub release proxy prefixes used as automatic fallbacks
+  /// when GitCode is unavailable (e.g. WAF 418) and direct GitHub is unreachable.
+  static const List<String> kDefaultGithubMirrors = [
+    'https://edgeone.gh-proxy.com/',
+    'https://gh.catmak.name/',
+    'https://hk.gh-proxy.com/',
+    'https://gh-proxy.com/',
+  ];
+
   static const String _prefIgnoredVersionKey = 'llc_ignored_update_version';
+  static const String _prefLastAutoCheckMsKey = 'llc_last_auto_update_check_ms';
+  static const Duration kAutoCheckCooldown = Duration(hours: 12);
 
   final Dio _dio;
   String _cachedProxyDirective = 'DIRECT';
@@ -61,11 +101,10 @@ class UpdateRepository {
       : _dio = dio ??
             Dio(
               BaseOptions(
-                connectTimeout: const Duration(seconds: 8),
-                receiveTimeout: const Duration(seconds: 15),
+                connectTimeout: const Duration(seconds: 6),
+                receiveTimeout: const Duration(seconds: 12),
                 headers: const {
-                  'Accept': 'application/vnd.github+json',
-                  'User-Agent': 'llc-power-app',
+                  'User-Agent': 'llc-power-app/1.0',
                 },
               ),
             ) {
@@ -73,11 +112,103 @@ class UpdateRepository {
       _dio.httpClientAdapter = IOHttpClientAdapter(
         createHttpClient: () {
           final client = HttpClient();
-          client.findProxy = (_) => _cachedProxyDirective;
+          client.findProxy = (uri) {
+            final host = uri.host.toLowerCase();
+            // Always connect directly to domestic GitCode endpoints so a local
+            // overseas proxy never slows down or times out China CDN downloads.
+            if (host == 'gitcode.com' || host.endsWith('.gitcode.com')) {
+              return 'DIRECT';
+            }
+            return _cachedProxyDirective;
+          };
           return client;
         },
       );
     }
+  }
+
+  /// Normalizes a user-supplied mirror prefix to `https://host/` format.
+  /// Returns `null` if invalid.
+  static String? normalizeMirrorPrefix(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return null;
+    if (s.contains('://')) {
+      final lower = s.toLowerCase();
+      if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+        return null;
+      }
+    } else {
+      s = 'https://$s';
+    }
+    final uri = Uri.tryParse(s);
+    if (uri == null || uri.host.isEmpty || uri.host.contains(':')) return null;
+    if (uri.scheme != 'https' && uri.scheme != 'http') return null;
+    if (!s.endsWith('/')) s = '$s/';
+    return s;
+  }
+
+  /// Strips leading `sha256:` prefix and validates a 64-char hex digest.
+  static String? normalizeSha256(String? raw) {
+    if (raw == null) return null;
+    var s = raw.trim().toLowerCase();
+    if (s.startsWith('sha256:')) {
+      s = s.substring(7).trim();
+    }
+    if (RegExp(r'^[0-9a-f]{64}$').hasMatch(s)) return s;
+    return null;
+  }
+
+  static String buildGitcodeAssetUrl(String tagName, String fileName) =>
+      'https://gitcode.com/$kGitcodeOwner/$kGitcodeRepo/releases/download/$tagName/$fileName';
+
+  static String buildGithubAssetUrl(String tagName, String fileName) =>
+      'https://github.com/$kGithubOwner/$kGithubRepo/releases/download/$tagName/$fileName';
+
+  /// Builds ordered candidate download URLs for an asset based on [mode].
+  static List<String> buildAssetCandidateUrls({
+    required String tagName,
+    required String fileName,
+    required String primaryUrl,
+    required UpdateSourceMode mode,
+    String customMirror = '',
+  }) {
+    final gitcodeUrl = buildGitcodeAssetUrl(tagName, fileName);
+    final githubUrl = buildGithubAssetUrl(tagName, fileName);
+    final normCustom = normalizeMirrorPrefix(customMirror);
+
+    final list = <String>[];
+    switch (mode) {
+      case UpdateSourceMode.auto:
+        list.add(gitcodeUrl);
+        if (normCustom != null) {
+          list.add('$normCustom$githubUrl');
+        }
+        for (final prefix in kDefaultGithubMirrors) {
+          list.add('$prefix$githubUrl');
+        }
+        list.add(githubUrl);
+      case UpdateSourceMode.gitcode:
+        list.add(gitcodeUrl);
+        if (primaryUrl.isNotEmpty) list.add(primaryUrl);
+      case UpdateSourceMode.github:
+        list.add(githubUrl);
+      case UpdateSourceMode.customMirror:
+        if (normCustom != null) {
+          list.add('$normCustom$githubUrl');
+        }
+        list.add(githubUrl);
+        list.add(gitcodeUrl);
+    }
+
+    if (primaryUrl.isNotEmpty && mode != UpdateSourceMode.github) {
+      list.add(primaryUrl);
+    }
+
+    final seen = <String>{};
+    return [
+      for (final u in list)
+        if (u.trim().isNotEmpty && seen.add(u.trim())) u.trim(),
+    ];
   }
 
   /// Refreshes proxy setting from environment or Windows Internet Settings registry
@@ -138,7 +269,6 @@ class UpdateRepository {
   }
 
   String? _extractHostPort(String raw) {
-    // Handle multi-protocol format like "http=127.0.0.1:7890;https=127.0.0.1:7890"
     var candidate = raw;
     if (raw.contains('=')) {
       final parts = raw.split(';');
@@ -190,6 +320,22 @@ class UpdateRepository {
     } catch (_) {}
   }
 
+  Future<int?> getLastAutoCheckMs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getInt(_prefLastAutoCheckMsKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveLastAutoCheckMs(int timestampMs) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_prefLastAutoCheckMsKey, timestampMs);
+    } catch (_) {}
+  }
+
   /// Strips leading `v`/`V` and trailing build metadata (`+1`) or pre-release tags.
   static String normalizeVersion(String raw) {
     var s = raw.trim();
@@ -222,43 +368,205 @@ class UpdateRepository {
     return 0;
   }
 
-  Future<ReleaseInfo?> fetchLatestRelease() async {
-    await _refreshSystemProxy();
-
-    // 1. Primary: fetch static latest.json from GitHub Releases (immune to API 60/hr rate limits)
-    final manifest = await _tryFetchLatestManifest();
-    if (manifest != null) return manifest;
-
-    // 2. Fallback: probe /releases/latest redirect (also immune to API rate limits)
-    final tagFromRedirect = await _probeLatestTagViaRedirect();
-    if (tagFromRedirect == null) {
-      // Confirmed: repository has no published releases yet
-      return null;
-    }
-
-    // 3. Try GitHub API for rich release notes & exact asset sizes; if rate-limited (403),
-    // degrade gracefully using the tag discovered from redirect.
-    try {
-      final resp = await _dio.get<Map<String, dynamic>>(kLatestReleaseApi);
-      final data = resp.data;
-      if (data != null) {
-        final parsed = _parseGithubApiRelease(data);
-        if (parsed != null) return parsed;
-      }
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 404) {
-        return null;
-      }
-      // On 403 rate-limit or API hiccup, fall through to redirect-based ReleaseInfo
-    }
-
-    return _buildFallbackReleaseFromTag(tagFromRedirect);
+  static Future<bool> verifyFileSha256(String filePath, String expectedHex) async {
+    final normalized = normalizeSha256(expectedHex);
+    if (normalized == null) return true;
+    final file = File(filePath);
+    if (!await file.exists()) return false;
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString().toLowerCase() == normalized;
   }
 
-  Future<ReleaseInfo?> _tryFetchLatestManifest() async {
+  Future<ReleaseInfo?> fetchLatestRelease({
+    UpdateSourceMode sourceMode = UpdateSourceMode.auto,
+    String customMirror = '',
+  }) async {
+    await _refreshSystemProxy();
+    final normCustom = normalizeMirrorPrefix(customMirror);
+
+    switch (sourceMode) {
+      case UpdateSourceMode.gitcode:
+        final gc = await _tryFetchGitcodeLatest(
+          sourceMode: sourceMode,
+          customMirror: customMirror,
+        );
+        if (gc != null) return gc;
+        throw Exception('无法连接 GitCode 检查更新（可能受反爬 418 或网络影响），请在设置中切换为「自动回退」');
+
+      case UpdateSourceMode.github:
+        final direct = await _tryFetchGithubManifest(
+          kLatestManifestUrl,
+          sourceLabel: 'GitHub 直连',
+          sourceMode: sourceMode,
+          customMirror: customMirror,
+        );
+        if (direct != null) return direct;
+        return _fetchGithubFallback(
+          sourceMode: sourceMode,
+          customMirror: customMirror,
+        );
+
+      case UpdateSourceMode.customMirror:
+        if (normCustom != null) {
+          final mirrored = await _tryFetchGithubManifest(
+            '$normCustom$kLatestManifestUrl',
+            sourceLabel: '自定义镜像',
+            sourceMode: sourceMode,
+            customMirror: customMirror,
+          );
+          if (mirrored != null) return mirrored;
+        }
+        final direct = await _tryFetchGithubManifest(
+          kLatestManifestUrl,
+          sourceLabel: 'GitHub 直连',
+          sourceMode: sourceMode,
+          customMirror: customMirror,
+        );
+        if (direct != null) return direct;
+        final gc = await _tryFetchGitcodeLatest(
+          sourceMode: sourceMode,
+          customMirror: customMirror,
+        );
+        if (gc != null) return gc;
+        throw Exception('无法通过自定义镜像或备用源检查更新，请检查地址和网络');
+
+      case UpdateSourceMode.auto:
+        // 1. Primary: GitCode OpenAPI v5 (fast direct China connection, includes SHA-256 digests)
+        final gc = await _tryFetchGitcodeLatest(
+          sourceMode: sourceMode,
+          customMirror: customMirror,
+        );
+        if (gc != null) return gc;
+
+        // 2. Fallback: optional custom mirror prefix
+        if (normCustom != null) {
+          final custom = await _tryFetchGithubManifest(
+            '$normCustom$kLatestManifestUrl',
+            sourceLabel: '自定义镜像',
+            sourceMode: sourceMode,
+            customMirror: customMirror,
+          );
+          if (custom != null) return custom;
+        }
+
+        // 3. Fallback: verified GitHub release proxy mirrors
+        for (final prefix in kDefaultGithubMirrors) {
+          final host = Uri.tryParse(prefix)?.host ?? '镜像源';
+          final mirrored = await _tryFetchGithubManifest(
+            '$prefix$kLatestManifestUrl',
+            sourceLabel: 'GitHub 镜像 ($host)',
+            sourceMode: sourceMode,
+            customMirror: customMirror,
+          );
+          if (mirrored != null) return mirrored;
+        }
+
+        // 4. Fallback: direct GitHub manifest -> redirect -> API
+        final direct = await _tryFetchGithubManifest(
+          kLatestManifestUrl,
+          sourceLabel: 'GitHub 直连',
+          sourceMode: sourceMode,
+          customMirror: customMirror,
+        );
+        if (direct != null) return direct;
+        return _fetchGithubFallback(
+          sourceMode: sourceMode,
+          customMirror: customMirror,
+        );
+    }
+  }
+
+  Future<ReleaseInfo?> _tryFetchGitcodeLatest({
+    required UpdateSourceMode sourceMode,
+    required String customMirror,
+  }) async {
     try {
       final resp = await _dio.get<String>(
-        kLatestManifestUrl,
+        kGitcodeLatestReleaseApi,
+        options: Options(
+          responseType: ResponseType.plain,
+          followRedirects: true,
+          validateStatus: (code) => code != null && code < 500,
+          headers: const {
+            'Accept': 'application/json',
+          },
+        ),
+      );
+      if (resp.statusCode != 200 || resp.data == null || resp.data!.isEmpty) {
+        return null;
+      }
+      final bodyStr = resp.data!.trim();
+      if (!bodyStr.startsWith('{')) return null;
+      final decoded = jsonDecode(bodyStr);
+      if (decoded is! Map<String, dynamic>) return null;
+
+      final tagName = (decoded['tag_name'] ?? '').toString().trim();
+      if (tagName.isEmpty) return null;
+
+      final version = normalizeVersion(tagName);
+      final title = (decoded['name'] ?? tagName).toString().trim();
+      final body = (decoded['body'] ?? '').toString().trim();
+      final publishedRaw =
+          (decoded['published_at'] ?? decoded['created_at'])?.toString();
+      final publishedAt =
+          publishedRaw != null ? DateTime.tryParse(publishedRaw) : null;
+
+      final rawAssets = (decoded['assets'] as List<dynamic>?) ?? const [];
+      final assets = rawAssets
+          .whereType<Map<String, dynamic>>()
+          .where((a) {
+            final type = (a['type'] ?? '').toString().toLowerCase();
+            final name = (a['name'] ?? '').toString().toLowerCase();
+            return (type == 'attach' || type.isEmpty) && name != 'latest.json';
+          })
+          .map((a) {
+            final name = (a['name'] ?? '').toString();
+            final url = (a['browser_download_url'] ??
+                    buildGitcodeAssetUrl(tagName, name))
+                .toString();
+            final digest = normalizeSha256(a['digest']?.toString());
+            final candidates = buildAssetCandidateUrls(
+              tagName: tagName,
+              fileName: name,
+              primaryUrl: url,
+              mode: sourceMode,
+              customMirror: customMirror,
+            );
+            return ReleaseAsset(
+              name: name,
+              downloadUrl: candidates.first,
+              sizeBytes: (a['size'] as num?)?.toInt() ?? 0,
+              sha256: digest,
+              fallbackUrls: candidates.skip(1).toList(),
+            );
+          })
+          .where((a) => a.name.isNotEmpty && a.downloadUrl.isNotEmpty)
+          .toList();
+
+      return ReleaseInfo(
+        tagName: tagName,
+        version: version,
+        title: title.isEmpty ? tagName : title,
+        changelog: body.isEmpty ? '本次版本包含稳定性与体验优化。' : body,
+        publishedAt: publishedAt,
+        htmlUrl: '$kGitcodeReleasesPageUrl/$tagName',
+        matchedAsset: _pickAssetForCurrentPlatform(assets),
+        sourceLabel: 'GitCode 国内源',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<ReleaseInfo?> _tryFetchGithubManifest(
+    String manifestUrl, {
+    required String sourceLabel,
+    required UpdateSourceMode sourceMode,
+    required String customMirror,
+  }) async {
+    try {
+      final resp = await _dio.get<String>(
+        manifestUrl,
         options: Options(
           responseType: ResponseType.plain,
           followRedirects: true,
@@ -268,33 +576,49 @@ class UpdateRepository {
       if (resp.statusCode != 200 || resp.data == null || resp.data!.isEmpty) {
         return null;
       }
-      final decoded = jsonDecode(resp.data!);
-      if (decoded is! Map<String, dynamic>) {
-        return null;
-      }
-      final data = decoded;
-      final tagName = (data['tag_name'] ?? '').toString().trim();
+      final raw = resp.data!.trim();
+      if (!raw.startsWith('{')) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+
+      final tagName = (decoded['tag_name'] ?? '').toString().trim();
       if (tagName.isEmpty) return null;
 
       final version = normalizeVersion(tagName);
-      final title = (data['name'] ?? tagName).toString().trim();
-      final body = (data['body'] ?? '').toString().trim();
+      final title = (decoded['name'] ?? tagName).toString().trim();
+      final body = (decoded['body'] ?? '').toString().trim();
       final htmlUrl =
-          (data['html_url'] ?? '$kReleasesPageUrl/tag/$tagName').toString().trim();
-      final publishedRaw = data['published_at']?.toString();
+          (decoded['html_url'] ?? '$kReleasesPageUrl/tag/$tagName')
+              .toString()
+              .trim();
+      final publishedRaw = decoded['published_at']?.toString();
       final publishedAt =
           publishedRaw != null ? DateTime.tryParse(publishedRaw) : null;
 
-      final rawAssets = (data['assets'] as List<dynamic>?) ?? const [];
+      final rawAssets = (decoded['assets'] as List<dynamic>?) ?? const [];
       final assets = rawAssets
           .whereType<Map<String, dynamic>>()
-          .map((a) => ReleaseAsset(
-                name: (a['name'] ?? '').toString(),
-                downloadUrl:
-                    (a['download_url'] ?? a['browser_download_url'] ?? '')
-                        .toString(),
-                sizeBytes: (a['size'] as num?)?.toInt() ?? 0,
-              ))
+          .map((a) {
+            final name = (a['name'] ?? '').toString();
+            final url = (a['download_url'] ?? a['browser_download_url'] ?? '')
+                .toString();
+            final digest = normalizeSha256(a['sha256']?.toString());
+            final candidates = buildAssetCandidateUrls(
+              tagName: tagName,
+              fileName: name,
+              primaryUrl: url,
+              mode: sourceMode,
+              customMirror: customMirror,
+            );
+            return ReleaseAsset(
+              name: name,
+              downloadUrl: candidates.isNotEmpty ? candidates.first : url,
+              sizeBytes: (a['size'] as num?)?.toInt() ?? 0,
+              sha256: digest,
+              fallbackUrls:
+                  candidates.length > 1 ? candidates.skip(1).toList() : const [],
+            );
+          })
           .where((a) => a.name.isNotEmpty && a.downloadUrl.isNotEmpty)
           .toList();
 
@@ -306,10 +630,47 @@ class UpdateRepository {
         publishedAt: publishedAt,
         htmlUrl: htmlUrl.isEmpty ? kReleasesPageUrl : htmlUrl,
         matchedAsset: _pickAssetForCurrentPlatform(assets),
+        sourceLabel: sourceLabel,
       );
     } catch (_) {
       return null;
     }
+  }
+
+  Future<ReleaseInfo?> _fetchGithubFallback({
+    required UpdateSourceMode sourceMode,
+    required String customMirror,
+  }) async {
+    final tagFromRedirect = await _probeLatestTagViaRedirect();
+    if (tagFromRedirect == null) {
+      return null;
+    }
+
+    try {
+      final resp = await _dio.get<Map<String, dynamic>>(
+        kLatestReleaseApi,
+        options: Options(
+          headers: const {'Accept': 'application/vnd.github+json'},
+        ),
+      );
+      final data = resp.data;
+      if (data != null) {
+        final parsed = _parseGithubApiRelease(
+          data,
+          sourceMode: sourceMode,
+          customMirror: customMirror,
+        );
+        if (parsed != null) return parsed;
+      }
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+    }
+
+    return _buildFallbackReleaseFromTag(
+      tagFromRedirect,
+      sourceMode: sourceMode,
+      customMirror: customMirror,
+    );
   }
 
   Future<String?> _probeLatestTagViaRedirect() async {
@@ -328,17 +689,20 @@ class UpdateRepository {
       if (tagMatch != null) {
         return Uri.decodeComponent(tagMatch.group(1)!);
       }
-      // Redirected to /releases (no published release yet)
       if (resp.statusCode == 302 || resp.statusCode == 200) {
         return null;
       }
-      throw Exception('无法连接 GitHub 检查更新 (HTTP ${resp.statusCode})');
+      throw Exception('无法连接更新源 (HTTP ${resp.statusCode})');
     } on DioException {
-      throw Exception('无法连接 GitHub 检查更新，请检查网络');
+      throw Exception('无法连接更新源（GitCode / GitHub 镜像均不可用），请检查网络');
     }
   }
 
-  ReleaseInfo? _parseGithubApiRelease(Map<String, dynamic> data) {
+  ReleaseInfo? _parseGithubApiRelease(
+    Map<String, dynamic> data, {
+    required UpdateSourceMode sourceMode,
+    required String customMirror,
+  }) {
     final tagName = (data['tag_name'] ?? '').toString().trim();
     if (tagName.isEmpty) return null;
 
@@ -354,10 +718,21 @@ class UpdateRepository {
     final assets = rawAssets
         .whereType<Map<String, dynamic>>()
         .map((a) {
+          final name = (a['name'] ?? '').toString();
+          final url = (a['browser_download_url'] ?? '').toString();
+          final candidates = buildAssetCandidateUrls(
+            tagName: tagName,
+            fileName: name,
+            primaryUrl: url,
+            mode: sourceMode,
+            customMirror: customMirror,
+          );
           return ReleaseAsset(
-            name: (a['name'] ?? '').toString(),
-            downloadUrl: (a['browser_download_url'] ?? '').toString(),
+            name: name,
+            downloadUrl: candidates.isNotEmpty ? candidates.first : url,
             sizeBytes: (a['size'] as num?)?.toInt() ?? 0,
+            fallbackUrls:
+                candidates.length > 1 ? candidates.skip(1).toList() : const [],
           );
         })
         .where((a) => a.name.isNotEmpty && a.downloadUrl.isNotEmpty)
@@ -371,37 +746,48 @@ class UpdateRepository {
       publishedAt: publishedAt,
       htmlUrl: htmlUrl.isEmpty ? kReleasesPageUrl : htmlUrl,
       matchedAsset: _pickAssetForCurrentPlatform(assets),
+      sourceLabel: 'GitHub 直连',
     );
   }
 
-  ReleaseInfo _buildFallbackReleaseFromTag(String tagName) {
+  ReleaseInfo _buildFallbackReleaseFromTag(
+    String tagName, {
+    required UpdateSourceMode sourceMode,
+    required String customMirror,
+  }) {
     final version = normalizeVersion(tagName);
     ReleaseAsset? guessed;
-    if (Platform.isAndroid) {
-      final name = 'llc_power_app-$tagName-arm64.apk';
-      guessed = ReleaseAsset(
-        name: name,
-        downloadUrl:
-            'https://github.com/$kGithubOwner/$kGithubRepo/releases/download/$tagName/$name',
-        sizeBytes: 0,
+    final name = Platform.isAndroid
+        ? 'llc_power_app-$tagName-arm64.apk'
+        : Platform.isWindows
+            ? 'llc_power_app-$tagName-windows-x64.zip'
+            : null;
+    if (name != null) {
+      final githubUrl = buildGithubAssetUrl(tagName, name);
+      final candidates = buildAssetCandidateUrls(
+        tagName: tagName,
+        fileName: name,
+        primaryUrl: githubUrl,
+        mode: sourceMode,
+        customMirror: customMirror,
       );
-    } else if (Platform.isWindows) {
-      final name = 'llc_power_app-$tagName-windows-x64.zip';
       guessed = ReleaseAsset(
         name: name,
-        downloadUrl:
-            'https://github.com/$kGithubOwner/$kGithubRepo/releases/download/$tagName/$name',
+        downloadUrl: candidates.first,
         sizeBytes: 0,
+        fallbackUrls:
+            candidates.length > 1 ? candidates.skip(1).toList() : const [],
       );
     }
     return ReleaseInfo(
       tagName: tagName,
       version: version,
       title: tagName,
-      changelog: '检测到新版本 $tagName（详细更新日志可点击左下角 GitHub 查看）。',
+      changelog: '检测到新版本 $tagName（详细更新日志可点击下方链接查看）。',
       publishedAt: null,
       htmlUrl: '$kReleasesPageUrl/tag/$tagName',
       matchedAsset: guessed,
+      sourceLabel: 'GitHub 直连',
     );
   }
 
@@ -449,46 +835,88 @@ class UpdateRepository {
 
     final finalPath = '${updateDir.path}${Platform.pathSeparator}${asset.name}';
     final partPath = '$finalPath.part';
-    final partFile = File(partPath);
-    if (await partFile.exists()) {
-      await partFile.delete();
+    final candidates = asset.candidateUrls;
+    if (candidates.isEmpty) {
+      throw Exception('未找到可用的安装包下载地址');
     }
 
-    final sw = Stopwatch()..start();
-    var lastReportMs = 0;
-    var lastBytes = 0;
-    var speed = 0.0;
+    Object? lastError;
+    for (var i = 0; i < candidates.length; i++) {
+      final url = candidates[i];
+      if (cancelToken.isCancelled) {
+        throw DioException.requestCancelled(
+          requestOptions: RequestOptions(path: url),
+          reason: cancelToken.cancelError?.error,
+        );
+      }
 
-    await _dio.download(
-      asset.downloadUrl,
-      partPath,
-      cancelToken: cancelToken,
-      deleteOnError: true,
-      options: Options(
-        receiveTimeout: const Duration(minutes: 10),
-        followRedirects: true,
-      ),
-      onReceiveProgress: (received, total) {
-        final nowMs = sw.elapsedMilliseconds;
-        final dtMs = nowMs - lastReportMs;
-        if (dtMs >= 250 || (total > 0 && received >= total)) {
-          if (dtMs > 0) {
-            speed = (received - lastBytes) * 1000.0 / dtMs;
+      final partFile = File(partPath);
+      if (await partFile.exists()) {
+        await partFile.delete();
+      }
+
+      final sw = Stopwatch()..start();
+      var lastReportMs = 0;
+      var lastBytes = 0;
+      var speed = 0.0;
+
+      try {
+        await _dio.download(
+          url,
+          partPath,
+          cancelToken: cancelToken,
+          deleteOnError: true,
+          options: Options(
+            receiveTimeout: const Duration(minutes: 5),
+            followRedirects: true,
+          ),
+          onReceiveProgress: (received, total) {
+            final nowMs = sw.elapsedMilliseconds;
+            final dtMs = nowMs - lastReportMs;
+            if (dtMs >= 250 || (total > 0 && received >= total)) {
+              if (dtMs > 0) {
+                speed = (received - lastBytes) * 1000.0 / dtMs;
+              }
+              lastReportMs = nowMs;
+              lastBytes = received;
+              final effectiveTotal = total > 0 ? total : asset.sizeBytes;
+              onProgress(received, effectiveTotal, speed);
+            }
+          },
+        );
+
+        final expectedSha = normalizeSha256(asset.sha256);
+        if (expectedSha != null) {
+          final ok = await verifyFileSha256(partPath, expectedSha);
+          if (!ok) {
+            if (await partFile.exists()) await partFile.delete();
+            lastError = Exception('安装包 SHA-256 校验失败，已自动丢弃');
+            continue;
           }
-          lastReportMs = nowMs;
-          lastBytes = received;
-          final effectiveTotal = total > 0 ? total : asset.sizeBytes;
-          onProgress(received, effectiveTotal, speed);
         }
-      },
-    );
 
-    final finalFile = File(finalPath);
-    if (await finalFile.exists()) {
-      await finalFile.delete();
+        final finalFile = File(finalPath);
+        if (await finalFile.exists()) {
+          await finalFile.delete();
+        }
+        await partFile.rename(finalPath);
+        return finalPath;
+      } on DioException catch (e) {
+        if (CancelToken.isCancel(e)) rethrow;
+        lastError = e;
+      } catch (e) {
+        lastError = e;
+      }
     }
-    await partFile.rename(finalPath);
-    return finalPath;
+
+    if (lastError is Exception) {
+      throw Exception(
+        lastError.toString().replaceFirst('Exception: ', '').contains('SHA-256')
+            ? '安装包校验失败（所有源均未通过 SHA-256 校验），请稍后重试'
+            : '所有更新源下载均失败，请检查网络或前往发行页面手动下载',
+      );
+    }
+    throw Exception('所有更新源下载均失败，请检查网络或前往发行页面手动下载');
   }
 
   Future<void> installDownloadedFile(String filePath) async {
@@ -517,7 +945,6 @@ class UpdateRepository {
           mode: ProcessStartMode.detached,
         );
       } else {
-        // Highlight downloaded zip in Windows Explorer for safe extraction
         await Process.start(
           'explorer.exe',
           ['/select,', filePath],
@@ -531,7 +958,7 @@ class UpdateRepository {
   }
 
   Future<void> openReleasePage(String url) async {
-    final uri = Uri.tryParse(url) ?? Uri.parse(kReleasesPageUrl);
+    final uri = Uri.tryParse(url) ?? Uri.parse(kGitcodeReleasesPageUrl);
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 }

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/session/power_session.dart';
 import '../models/power_models.dart';
+import 'control_provider.dart';
 import 'logs_provider.dart';
 import 'params_provider.dart';
 import 'telemetry_provider.dart';
@@ -42,6 +43,12 @@ final powerSessionProvider = Provider<PowerSession>((ref) {
   };
   session.onAdcRaw = (adc) {
     ref.read(telemetryProvider.notifier).ingestAdcRaw(adc);
+  };
+  session.onViTargetApplied = (vout, iout) {
+    ref.read(controlDraftProvider.notifier).markViApplied(
+          vout: vout,
+          iout: iout,
+        );
   };
 
   ref.onDispose(session.detach);

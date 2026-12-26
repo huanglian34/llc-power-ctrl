@@ -13,12 +13,24 @@ final settingsRepositoryProvider = Provider<SettingsRepository>(
 );
 
 class SettingsNotifier extends Notifier<AppSettings> {
+  Future<void>? _loadFuture;
+
   @override
   AppSettings build() {
     if (ref.read(autoInitProvider)) {
-      unawaited(_load());
+      _loadFuture = _load();
+      unawaited(_loadFuture);
     }
     return const AppSettings();
+  }
+
+  /// Ensures initial persisted settings have finished loading before callers
+  /// such as startup update checks read `updateSourceMode` / `customUpdateMirror`.
+  Future<void> ensureLoaded() async {
+    final pending = _loadFuture;
+    if (pending != null) {
+      await pending;
+    }
   }
 
   Future<void> _load() async {
@@ -33,15 +45,23 @@ class SettingsNotifier extends Notifier<AppSettings> {
     await ref.read(settingsRepositoryProvider).saveDarkMode(next);
   }
 
-  Future<void> toggleSafeOutputGuard() async {
-    final next = !state.safeOutputGuard;
-    state = state.copyWith(safeOutputGuard: next);
-    await ref.read(settingsRepositoryProvider).saveSafeOutputGuard(next);
-  }
-
   Future<void> setDisplayFilterMode(DisplayFilterMode mode) async {
     state = state.copyWith(displayFilterMode: mode);
     await ref.read(settingsRepositoryProvider).saveDisplayFilterMode(mode);
+  }
+
+  Future<void> saveUpdateSourceConfig(
+    UpdateSourceMode mode,
+    String customMirror,
+  ) async {
+    final trimmed = customMirror.trim();
+    state = state.copyWith(
+      updateSourceMode: mode,
+      customUpdateMirror: trimmed,
+    );
+    await ref
+        .read(settingsRepositoryProvider)
+        .saveUpdateSourceConfig(mode, trimmed);
   }
 
   Future<void> setSeedTheme(SeedTheme seed) async {
@@ -67,6 +87,18 @@ class SettingsNotifier extends Notifier<AppSettings> {
     );
     state = state.copyWith(customSlots: normalized);
     await ref.read(settingsRepositoryProvider).saveCustomSlots(normalized);
+  }
+
+  Future<void> saveVoltagePresets(List<double> presets) async {
+    final normalized = SettingsRepository.normalizeVoltagePresets(presets);
+    state = state.copyWith(voltagePresets: normalized);
+    await ref.read(settingsRepositoryProvider).saveVoltagePresets(normalized);
+  }
+
+  Future<void> saveCurrentPresets(List<double> presets) async {
+    final normalized = SettingsRepository.normalizeCurrentPresets(presets);
+    state = state.copyWith(currentPresets: normalized);
+    await ref.read(settingsRepositoryProvider).saveCurrentPresets(normalized);
   }
 }
 

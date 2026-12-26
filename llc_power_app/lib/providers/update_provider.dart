@@ -4,6 +4,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/repositories/update_repository.dart';
+import '../models/power_models.dart';
+import 'logs_provider.dart';
 import 'settings_provider.dart';
 
 enum UpdateStatus {
@@ -113,7 +115,12 @@ class UpdateNotifier extends Notifier<UpdateState> {
     );
   }
 
-  /// Checks GitHub Releases for a newer version.
+  void _logUpdate(String msg, [LogLevel level = LogLevel.info]) {
+    ref.read(logsProvider.notifier).addLog('[UPDATE] $msg', level);
+  }
+
+  /// Checks configured update sources for a newer version.
+  /// When [silent] is true, respects the 12h cooldown and ignored version.
   /// Returns `true` if a new version is available and should prompt the user.
   Future<bool> checkForUpdate({bool silent = true}) async {
     if (state.status == UpdateStatus.checking ||
@@ -121,10 +128,29 @@ class UpdateNotifier extends Notifier<UpdateState> {
       return false;
     }
 
+    await ref.read(settingsProvider.notifier).ensureLoaded();
+    if (!ref.mounted) return false;
+
     final repo = ref.read(updateRepositoryProvider);
+    final settings = ref.read(settingsProvider);
     final currentVer = await repo.getCurrentVersion();
     final ignoredVer = await repo.getIgnoredVersion();
     if (!ref.mounted) return false;
+
+    if (silent) {
+      final lastCheckMs = await repo.getLastAutoCheckMs();
+      if (!ref.mounted) return false;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (lastCheckMs != null &&
+          (nowMs - lastCheckMs) <
+              UpdateRepository.kAutoCheckCooldown.inMilliseconds) {
+        state = state.copyWith(
+          currentVersion: currentVer,
+          ignoredVersion: ignoredVer,
+        );
+        return false;
+      }
+    }
 
     state = state.copyWith(
       status: UpdateStatus.checking,
@@ -133,11 +159,21 @@ class UpdateNotifier extends Notifier<UpdateState> {
       clearError: true,
     );
 
+    final sw = Stopwatch()..start();
     try {
-      final latest = await repo.fetchLatestRelease();
+      final latest = await repo.fetchLatestRelease(
+        sourceMode: settings.updateSourceMode,
+        customMirror: settings.customUpdateMirror,
+      );
+      sw.stop();
       if (!ref.mounted) return false;
 
+      if (silent) {
+        await repo.saveLastAutoCheckMs(DateTime.now().millisecondsSinceEpoch);
+      }
+
       if (latest == null) {
+        _logUpdate('未检测到已发布版本 (${sw.elapsedMilliseconds}ms)');
         state = state.copyWith(
           status: silent ? UpdateStatus.idle : UpdateStatus.upToDate,
           clearLatestRelease: true,
@@ -148,6 +184,9 @@ class UpdateNotifier extends Notifier<UpdateState> {
       final isNewer =
           UpdateRepository.compareSemVer(latest.version, currentVer) > 0;
       if (!isNewer) {
+        _logUpdate(
+          '已是最新 v$currentVer (来源: ${latest.sourceLabel}, ${sw.elapsedMilliseconds}ms)',
+        );
         state = state.copyWith(
           status: silent ? UpdateStatus.idle : UpdateStatus.upToDate,
           latestRelease: latest,
@@ -156,6 +195,10 @@ class UpdateNotifier extends Notifier<UpdateState> {
       }
 
       if (silent && ignoredVer == latest.version) {
+        _logUpdate(
+          '发现新版本 ${latest.tagName}（已跳过提示，可在设置中恢复）',
+          LogLevel.info,
+        );
         state = state.copyWith(
           status: UpdateStatus.idle,
           latestRelease: latest,
@@ -163,6 +206,10 @@ class UpdateNotifier extends Notifier<UpdateState> {
         return false;
       }
 
+      _logUpdate(
+        '发现新版本 ${latest.tagName} (来源: ${latest.sourceLabel}, ${sw.elapsedMilliseconds}ms)',
+        LogLevel.ok,
+      );
       state = state.copyWith(
         status: UpdateStatus.available,
         latestRelease: latest,
@@ -174,8 +221,13 @@ class UpdateNotifier extends Notifier<UpdateState> {
       );
       return true;
     } catch (e) {
+      sw.stop();
       if (!ref.mounted) return false;
       final msg = e.toString().replaceFirst('Exception: ', '');
+      _logUpdate(
+        '检查更新失败 (${sw.elapsedMilliseconds}ms): $msg',
+        LogLevel.warn,
+      );
       state = state.copyWith(
         status: silent ? UpdateStatus.idle : UpdateStatus.error,
         errorMessage: msg,
@@ -273,9 +325,18 @@ class UpdateNotifier extends Notifier<UpdateState> {
     );
   }
 
+  Future<void> clearIgnoredVersion() async {
+    await ref.read(updateRepositoryProvider).setIgnoredVersion(null);
+    if (!ref.mounted) return;
+    state = state.copyWith(clearIgnoredVersion: true);
+  }
+
   Future<void> openReleasePage() async {
-    final url =
-        state.latestRelease?.htmlUrl ?? UpdateRepository.kReleasesPageUrl;
+    final mode = ref.read(settingsProvider).updateSourceMode;
+    final fallbackUrl = mode == UpdateSourceMode.github
+        ? UpdateRepository.kReleasesPageUrl
+        : UpdateRepository.kGitcodeReleasesPageUrl;
+    final url = state.latestRelease?.htmlUrl ?? fallbackUrl;
     await ref.read(updateRepositoryProvider).openReleasePage(url);
   }
 }

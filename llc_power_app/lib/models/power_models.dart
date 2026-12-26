@@ -4,6 +4,8 @@ enum SeedTheme { blue, teal, amber, violet, cyber, shadcn }
 
 enum DisplayFilterMode { off, balanced, steady }
 
+enum UpdateSourceMode { auto, gitcode, github, customMirror }
+
 class ConnectionStatus {
   final bool connected;
   final String mode; // 'ble'

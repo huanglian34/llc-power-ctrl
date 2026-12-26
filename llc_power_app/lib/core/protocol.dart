@@ -75,6 +75,9 @@ const List<ParamDef> kParams = [
   ParamDef(id: 0x09, name: 'DAC_CC 零偏 (0.1mV)', defaultValue: 0, unit: '0.1mV'),
 ];
 
+const List<double> kDefaultVoltagePresets = [42.0, 48.0, 54.0, 60.0, 72.0];
+const List<double> kDefaultCurrentPresets = [2.0, 5.0, 10.0, 15.0, 20.0];
+
 const List<CustomSlot> kDefaultCustomSlots = [
   CustomSlot(name: '设电压 48.0V', mode: 'FRAME', data: '04 C0 12 FF FF'),
   CustomSlot(name: '设限流 5.0A', mode: 'FRAME', data: '04 FF FF F4 01'),

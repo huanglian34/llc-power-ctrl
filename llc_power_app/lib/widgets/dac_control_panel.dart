@@ -13,12 +13,17 @@ class DacControlPanel extends ConsumerStatefulWidget {
   ConsumerState<DacControlPanel> createState() => _DacControlPanelState();
 }
 
-class _DacControlPanelState extends ConsumerState<DacControlPanel> {
+class _DacControlPanelState extends ConsumerState<DacControlPanel>
+    with AutomaticKeepAliveClientMixin {
   bool _autoApply = false;
   int _syncToken = 0;
 
   @override
+  bool get wantKeepAlive => true;
+
+  @override
   Widget build(BuildContext context) {
+    super.build(context);
     final (dacCv, dacCc) = ref.watch(
       telemetryProvider.select((t) => (t.raw.dacCv, t.raw.dacCc)),
     );

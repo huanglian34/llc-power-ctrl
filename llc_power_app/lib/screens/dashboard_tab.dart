@@ -10,6 +10,7 @@ import '../widgets/dac_control_panel.dart';
 import '../widgets/hold_step_button.dart';
 import '../widgets/live_sparkline.dart';
 import '../widgets/motion_widgets.dart';
+import '../widgets/voltage_presets_dialog.dart';
 
 class DashboardTab extends ConsumerStatefulWidget {
   final VoidCallback onOpenCalib;
@@ -26,16 +27,9 @@ class DashboardTab extends ConsumerStatefulWidget {
 }
 
 class _DashboardTabState extends ConsumerState<DashboardTab> {
-  static const List<double> _vPresets = [42, 48, 60, 72];
-  static const List<double> _iPresets = [2, 5, 10, 20];
+  late final TextEditingController _vCtrl;
+  late final TextEditingController _iCtrl;
 
-  double _targetV = 48.0;
-  final TextEditingController _vCtrl = TextEditingController(text: '48.00');
-  double _targetI = 5.0;
-  final TextEditingController _iCtrl = TextEditingController(text: '5.00');
-  bool _viAutoSend = false;
-
-  int _fanDuty = 50;
   bool _fanExpanded = false;
   bool _headerTrendExpanded = true;
   int _selectedParamId = kParams.first.id;
@@ -49,6 +43,21 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
   bool _logPaused = false;
 
   int? _lastSyncedParamVal;
+
+  @override
+  void initState() {
+    super.initState();
+    final ctrl = ref.read(controlDraftProvider);
+    _vCtrl = TextEditingController(text: ctrl.targetV.toStringAsFixed(2));
+    _iCtrl = TextEditingController(text: ctrl.targetI.toStringAsFixed(2));
+  }
+
+  void _syncDraftText(TextEditingController controller, double value) {
+    final parsed = double.tryParse(controller.text);
+    if (parsed == null || (parsed - value).abs() > 1e-6) {
+      controller.text = value.toStringAsFixed(2);
+    }
+  }
 
   @override
   void dispose() {
@@ -79,65 +88,181 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
 
   Future<void> _requestPowerToggle(bool turnOn) async {
     final session = ref.read(powerSessionProvider);
-    // OFF is always instant for emergency safety
-    if (!turnOn) {
-      HapticFeedback.mediumImpact();
-      await _exec(() => session.setPower(false));
-      return;
-    }
+    final ctrl = ref.read(controlDraftProvider);
+    final tel = ref.read(telemetryProvider).raw;
+    final isCyber =
+        ref.read(settingsProvider.select((s) => s.seedTheme == SeedTheme.cyber));
 
-    if (!ref.read(settingsProvider).safeOutputGuard) {
-      HapticFeedback.mediumImpact();
-      await _exec(() => session.setPower(true));
-      return;
-    }
-
-    final ok = await showShadDialog<bool>(
+    final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) {
         final shadCs = ShadTheme.of(ctx).colorScheme;
-        return ShadDialog.alert(
-          title: Row(
-            children: [
-              Icon(LucideIcons.zap, color: Colors.amber.shade600, size: 18),
-              const SizedBox(width: 8),
-              const Text('确认开启高压输出？'),
-            ],
-          ),
-          description: Text(
-            '请确认负载接线安全。关闭输出 (OFF) 始终支持一键急停，也可在右上角设置中关闭此确认。',
-            style: TextStyle(fontSize: 12, color: shadCs.mutedForeground),
-          ),
-          actions: [
-            ShadButton.outline(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消'),
+        final dark = Theme.of(ctx).brightness == Brightness.dark;
+        final accent = turnOn
+            ? const Color(0xFF059669)
+            : const Color(0xFFE11D48);
+        final radius = isCyber ? 8.0 : 20.0;
+        final innerRadius = isCyber ? 6.0 : 12.0;
+
+        return Dialog(
+          backgroundColor: shadCs.card,
+          surfaceTintColor: Colors.transparent,
+          elevation: dark ? 16 : 8,
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(radius),
+            side: BorderSide(
+              color: shadCs.border.withValues(alpha: dark ? 0.9 : 0.75),
             ),
-            ShadButton(
-              backgroundColor: const Color(0xFF059669),
-              hoverBackgroundColor: const Color(0xFF047857),
-              foregroundColor: Colors.white,
-              leading: const Icon(LucideIcons.power, size: 15),
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('确认开启 ON'),
-            ),
-          ],
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: shadCs.muted,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: shadCs.border),
-              ),
-              child: Text(
-                '当前设定目标：${_targetV.toStringAsFixed(2)} V / 限流 ${_targetI.toStringAsFixed(2)} A',
-                style: kMonoStyle.copyWith(
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                  color: shadCs.foreground,
-                ),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: dark ? 0.2 : 0.12),
+                          borderRadius: BorderRadius.circular(isCyber ? 6 : 10),
+                        ),
+                        child: Icon(
+                          turnOn ? LucideIcons.power : LucideIcons.powerOff,
+                          size: 18,
+                          color: accent,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          turnOn ? '确认开启高压输出？' : '确认关闭高压输出？',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: shadCs.foreground,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    turnOn
+                        ? '请确认负载接线安全，确认后将开启主输出。'
+                        : '确认后将立即关断主输出并回到待机状态。',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.4,
+                      color: shadCs.mutedForeground,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: shadCs.muted.withValues(alpha: dark ? 0.65 : 0.55),
+                      borderRadius: BorderRadius.circular(innerRadius),
+                      border: Border.all(
+                        color: shadCs.border.withValues(alpha: 0.8),
+                      ),
+                    ),
+                    child: turnOn
+                        ? Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                '当前设定目标',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: shadCs.mutedForeground,
+                                ),
+                              ),
+                              Text(
+                                '${ctrl.targetV.toStringAsFixed(2)} V / ${ctrl.targetI.toStringAsFixed(2)} A',
+                                style: kMonoStyle.copyWith(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: accent,
+                                ),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                '当前实测输出',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: shadCs.mutedForeground,
+                                ),
+                              ),
+                              Text(
+                                '${tel.vout?.toStringAsFixed(2) ?? '--.--'} V / ${tel.iout?.toStringAsFixed(2) ?? '--.--'} A',
+                                style: kMonoStyle.copyWith(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 38,
+                          child: ShadButton.outline(
+                            width: double.infinity,
+                            onPressed: () => Navigator.of(ctx).pop(false),
+                            child: const Text(
+                              '取消',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: SizedBox(
+                          height: 38,
+                          child: ShadButton(
+                            width: double.infinity,
+                            backgroundColor: accent,
+                            hoverBackgroundColor: turnOn
+                                ? const Color(0xFF047857)
+                                : const Color(0xFFBE123C),
+                            foregroundColor: Colors.white,
+                            leading: Icon(
+                              turnOn ? LucideIcons.power : LucideIcons.powerOff,
+                              size: 14,
+                            ),
+                            onPressed: () => Navigator.of(ctx).pop(true),
+                            child: Text(
+                              turnOn ? '确认开启 ON' : '确认关闭 OFF',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
@@ -147,11 +272,261 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
 
     if (ok == true && mounted) {
       HapticFeedback.heavyImpact();
-      await _exec(() => session.setPower(true));
+      await _exec(() => session.setPower(turnOn));
     }
   }
 
-  void _applyVout([double? override]) {
+  void _selectVoutPreset(double value) {
+    final info = ref.read(deviceInfoProvider);
+    final clamped = value.clamp(info.voutMinV, info.voutMaxV);
+    HapticFeedback.selectionClick();
+    ref.read(controlDraftProvider.notifier).setTargetV(clamped);
+    _vCtrl.text = clamped.toStringAsFixed(2);
+  }
+
+  void _selectIoutPreset(double value) {
+    final info = ref.read(deviceInfoProvider);
+    final clamped = value.clamp(0.2, info.ioutMaxA);
+    HapticFeedback.selectionClick();
+    ref.read(controlDraftProvider.notifier).setTargetI(clamped);
+    _iCtrl.text = clamped.toStringAsFixed(2);
+  }
+
+  Future<bool> _confirmViSend({
+    required bool isCurrent,
+    required double targetValue,
+    required double calcDacV,
+    required double? lastSentValue,
+  }) async {
+    final isRunning = ref.read(telemetryProvider).raw.isRunning;
+    final isCyber =
+        ref.read(settingsProvider.select((s) => s.seedTheme == SeedTheme.cyber));
+    final unit = isCurrent ? 'A' : 'V';
+    final label = isCurrent ? '限流电流' : '目标电压';
+    final dacLabel = isCurrent ? 'DAC_CC' : 'DAC_CV';
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final shadCs = ShadTheme.of(ctx).colorScheme;
+        final dark = Theme.of(ctx).brightness == Brightness.dark;
+        final accent = isCurrent
+            ? (dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8))
+            : (dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58));
+        final radius = isCyber ? 8.0 : 20.0;
+        final innerRadius = isCyber ? 6.0 : 12.0;
+
+        return Dialog(
+          backgroundColor: shadCs.card,
+          surfaceTintColor: Colors.transparent,
+          elevation: dark ? 16 : 8,
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(radius),
+            side: BorderSide(
+              color: shadCs.border.withValues(alpha: dark ? 0.9 : 0.75),
+            ),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: dark ? 0.18 : 0.12),
+                          borderRadius: BorderRadius.circular(isCyber ? 6 : 10),
+                        ),
+                        child: Icon(
+                          isCurrent ? LucideIcons.gauge : LucideIcons.zap,
+                          size: 18,
+                          color: accent,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          '确认下发$label？',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: shadCs.foreground,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: shadCs.muted.withValues(alpha: dark ? 0.65 : 0.55),
+                      borderRadius: BorderRadius.circular(innerRadius),
+                      border: Border.all(
+                        color: shadCs.border.withValues(alpha: 0.8),
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '即将下发$label',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: shadCs.mutedForeground,
+                              ),
+                            ),
+                            Text(
+                              '${targetValue.toStringAsFixed(2)} $unit',
+                              style: kDisplayNumStyle.copyWith(
+                                fontSize: 24,
+                                height: 1.0,
+                                color: accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '预估 $dacLabel',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: shadCs.mutedForeground,
+                              ),
+                            ),
+                            Text(
+                              '${calcDacV.toStringAsFixed(4)} V',
+                              style: kMonoStyle.copyWith(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: shadCs.foreground,
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (lastSentValue != null) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                '上次已下发',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: shadCs.mutedForeground,
+                                ),
+                              ),
+                              Text(
+                                '${lastSentValue.toStringAsFixed(2)} $unit',
+                                style: kMonoStyle.copyWith(
+                                  fontSize: 11.5,
+                                  color: shadCs.mutedForeground,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (isRunning) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.withValues(alpha: dark ? 0.18 : 0.12),
+                        borderRadius: BorderRadius.circular(isCyber ? 6 : 9),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            LucideIcons.triangleAlert,
+                            size: 14,
+                            color: dark
+                                ? Colors.amber.shade300
+                                : Colors.amber.shade800,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '当前电源正在输出中，确认后将立即改变输出$label。',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: dark
+                                    ? Colors.amber.shade200
+                                    : Colors.amber.shade900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 38,
+                          child: ShadButton.outline(
+                            width: double.infinity,
+                            onPressed: () => Navigator.of(ctx).pop(false),
+                            child: const Text(
+                              '取消',
+                              style: TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: SizedBox(
+                          height: 38,
+                          child: ShadButton(
+                            width: double.infinity,
+                            onPressed: () => Navigator.of(ctx).pop(true),
+                            child: const Text(
+                              '确认下发',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    return ok == true;
+  }
+
+  Future<void> _applyVout([double? override, bool confirm = true]) async {
     final parsed = override ?? double.tryParse(_vCtrl.text);
     if (parsed == null) {
       showAppToast(context, '请输入合法的电压数值', isError: true);
@@ -159,15 +534,28 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
     }
     final info = ref.read(deviceInfoProvider);
     final clamped = parsed.clamp(info.voutMinV, info.voutMaxV);
+    ref.read(controlDraftProvider.notifier).setTargetV(clamped);
+    _vCtrl.text = clamped.toStringAsFixed(2);
+    if (confirm) {
+      final lastSentV = ref.read(controlDraftProvider).lastSentV;
+      final calcCv = calcDacCvFromVout(
+        clamped,
+        voutMinV: info.voutMinV,
+        voutMaxV: info.voutMaxV,
+      );
+      final ok = await _confirmViSend(
+        isCurrent: false,
+        targetValue: clamped,
+        calcDacV: calcCv,
+        lastSentValue: lastSentV,
+      );
+      if (!ok || !mounted) return;
+    }
     HapticFeedback.lightImpact();
-    setState(() {
-      _targetV = clamped;
-      _vCtrl.text = clamped.toStringAsFixed(2);
-    });
-    _exec(() => ref.read(powerSessionProvider).setVi(vout: clamped));
+    await _exec(() => ref.read(powerSessionProvider).setVi(vout: clamped));
   }
 
-  void _applyIout([double? override]) {
+  Future<void> _applyIout([double? override, bool confirm = true]) async {
     final parsed = override ?? double.tryParse(_iCtrl.text);
     if (parsed == null) {
       showAppToast(context, '请输入合法的电流数值', isError: true);
@@ -175,42 +563,58 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
     }
     final info = ref.read(deviceInfoProvider);
     final clamped = parsed.clamp(0.2, info.ioutMaxA);
+    ref.read(controlDraftProvider.notifier).setTargetI(clamped);
+    _iCtrl.text = clamped.toStringAsFixed(2);
+    if (confirm) {
+      final lastSentI = ref.read(controlDraftProvider).lastSentI;
+      final isenseMvPerA = ref.read(paramsProvider)[kParamIsenseMvPerA] ?? 100;
+      final calcCc = calcDacCcFromIout(clamped, isenseMvPerA);
+      final ok = await _confirmViSend(
+        isCurrent: true,
+        targetValue: clamped,
+        calcDacV: calcCc,
+        lastSentValue: lastSentI,
+      );
+      if (!ok || !mounted) return;
+    }
     HapticFeedback.lightImpact();
-    setState(() {
-      _targetI = clamped;
-      _iCtrl.text = clamped.toStringAsFixed(2);
-    });
-    _exec(() => ref.read(powerSessionProvider).setVi(iout: clamped));
+    await _exec(() => ref.read(powerSessionProvider).setVi(iout: clamped));
   }
 
   void _stepV(double delta) {
     final info = ref.read(deviceInfoProvider);
-    final cur = double.tryParse(_vCtrl.text) ?? _targetV;
+    final ctrl = ref.read(controlDraftProvider);
+    final cur = double.tryParse(_vCtrl.text) ?? ctrl.targetV;
     final next = (cur + delta).clamp(info.voutMinV, info.voutMaxV);
-    setState(() {
-      _targetV = next;
-      _vCtrl.text = next.toStringAsFixed(2);
-    });
-    if (_viAutoSend) {
+    ref.read(controlDraftProvider.notifier).setTargetV(next);
+    _vCtrl.text = next.toStringAsFixed(2);
+    if (ctrl.viAutoSend) {
       _exec(() => ref.read(powerSessionProvider).setVi(vout: next));
     }
   }
 
   void _stepI(double delta) {
     final info = ref.read(deviceInfoProvider);
-    final cur = double.tryParse(_iCtrl.text) ?? _targetI;
+    final ctrl = ref.read(controlDraftProvider);
+    final cur = double.tryParse(_iCtrl.text) ?? ctrl.targetI;
     final next = (cur + delta).clamp(0.2, info.ioutMaxA);
-    setState(() {
-      _targetI = next;
-      _iCtrl.text = next.toStringAsFixed(2);
-    });
-    if (_viAutoSend) {
+    ref.read(controlDraftProvider.notifier).setTargetI(next);
+    _iCtrl.text = next.toStringAsFixed(2);
+    if (ctrl.viAutoSend) {
       _exec(() => ref.read(powerSessionProvider).setVi(iout: next));
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<ControlDraftState>(controlDraftProvider, (prev, next) {
+      if (prev?.targetV != next.targetV) {
+        _syncDraftText(_vCtrl, next.targetV);
+      }
+      if (prev?.targetI != next.targetI) {
+        _syncDraftText(_iCtrl, next.targetI);
+      }
+    });
     final screenW = MediaQuery.sizeOf(context).width;
     final isDesktop = screenW >= 1024;
     if (isDesktop) {
@@ -563,6 +967,7 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
     return Consumer(
       builder: (context, ref, _) {
         final info = ref.watch(deviceInfoProvider);
+        final ctrl = ref.watch(controlDraftProvider);
         final isenseMvPerA = ref.watch(
           paramsProvider.select((p) => p[kParamIsenseMvPerA] ?? 100),
         );
@@ -576,14 +981,14 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
                 InkWell(
                   onTap: () {
                     HapticFeedback.selectionClick();
-                    setState(() => _viAutoSend = !_viAutoSend);
+                    ref.read(controlDraftProvider.notifier).toggleViAutoSend();
                   },
                   borderRadius: BorderRadius.circular(999),
                   child: Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                     decoration: BoxDecoration(
-                      color: _viAutoSend
+                      color: ctrl.viAutoSend
                           ? cs.primaryContainer
                           : cs.surfaceContainerHighest.withValues(alpha: 0.65),
                       borderRadius: BorderRadius.circular(999),
@@ -592,21 +997,21 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          _viAutoSend
+                          ctrl.viAutoSend
                               ? Icons.flash_on
                               : Icons.touch_app_outlined,
                           size: 14,
-                          color: _viAutoSend
+                          color: ctrl.viAutoSend
                               ? cs.onPrimaryContainer
                               : cs.onSurfaceVariant,
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          _viAutoSend ? '松手即下发: 开' : '松手即下发: 关',
+                          ctrl.viAutoSend ? '松手即下发: 开' : '松手即下发: 关',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
-                            color: _viAutoSend
+                            color: ctrl.viAutoSend
                                 ? cs.onPrimaryContainer
                                 : cs.onSurfaceVariant,
                           ),
@@ -670,7 +1075,7 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
                                       fontSize: 12,
                                       fontWeight: FontWeight.bold)),
                               const SizedBox(width: 6),
-                              Text('$_fanDuty%',
+                              Text('${ctrl.fanDuty}%',
                                   style: kDisplayNumStyle.copyWith(
                                       fontSize: 14,
                                       letterSpacing: 0.4,
@@ -702,7 +1107,7 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
                           height: 28,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           onPressed: () =>
-                              _exec(() => session.setFan(true, _fanDuty)),
+                              _exec(() => session.setFan(true, ctrl.fanDuty)),
                           child: const Text('手动', style: TextStyle(fontSize: 11)),
                         ),
                       ],
@@ -715,11 +1120,12 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
                               min: 0,
                               max: 100,
                               divisions: 100,
-                              value: _fanDuty.toDouble(),
-                              onChanged: (v) =>
-                                  setState(() => _fanDuty = v.round()),
+                              value: ctrl.fanDuty.toDouble(),
+                              onChanged: (v) => ref
+                                  .read(controlDraftProvider.notifier)
+                                  .setFanDuty(v.round()),
                               onChangeEnd: (v) {
-                                if (_viAutoSend) {
+                                if (ctrl.viAutoSend) {
                                   _exec(() => session.setFan(true, v.round()));
                                 }
                               },
@@ -996,9 +1402,16 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
               ),
             ),
             const SizedBox(width: 6),
-            Text('设定 ${_targetV.toStringAsFixed(1)}V',
-                style: kMonoStyle.copyWith(
-                    fontSize: 10, color: cs.onSurfaceVariant)),
+            Consumer(
+              builder: (_, ref, _) {
+                final targetV = widget.isActive
+                    ? ref.watch(controlDraftProvider.select((c) => c.targetV))
+                    : ref.read(controlDraftProvider).targetV;
+                return Text('设定 ${targetV.toStringAsFixed(1)}V',
+                    style: kMonoStyle.copyWith(
+                        fontSize: 10, color: cs.onSurfaceVariant));
+              },
+            ),
           ],
         ),
       ),
@@ -1025,9 +1438,16 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
               ),
             ),
             const SizedBox(width: 6),
-            Text('限流 ${_targetI.toStringAsFixed(1)}A',
-                style: kMonoStyle.copyWith(
-                    fontSize: 10, color: cs.onSurfaceVariant)),
+            Consumer(
+              builder: (_, ref, _) {
+                final targetI = widget.isActive
+                    ? ref.watch(controlDraftProvider.select((c) => c.targetI))
+                    : ref.read(controlDraftProvider).targetI;
+                return Text('限流 ${targetI.toStringAsFixed(1)}A',
+                    style: kMonoStyle.copyWith(
+                        fontSize: 10, color: cs.onSurfaceVariant));
+              },
+            ),
           ],
         ),
       ),
@@ -1251,14 +1671,136 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
     );
   }
 
+  Widget _buildQuickPresetSection({
+    required String title,
+    required List<double> presets,
+    required double currentTarget,
+    required Color accentColor,
+    required String Function(double) formatLabel,
+    required void Function(double) onSelect,
+    required void Function(int? focusIndex) onEdit,
+    required ColorScheme cs,
+    required bool dark,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text(
+              title,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+            ),
+            const Spacer(),
+            Tooltip(
+              message: '编辑 5 组自定义快速设定',
+              child: InkWell(
+                onTap: () => onEdit(null),
+                borderRadius: BorderRadius.circular(999),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHighest.withValues(alpha: 0.75),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        LucideIcons.slidersHorizontal,
+                        size: 11.5,
+                        color: cs.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '快速设定',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            for (var idx = 0; idx < presets.length; idx++) ...[
+              if (idx > 0) const SizedBox(width: 5),
+              Expanded(
+                child: Builder(
+                  builder: (_) {
+                    final v = presets[idx];
+                    final active = (currentTarget - v).abs() < 0.01;
+                    return Tooltip(
+                      message: 'P${idx + 1}: 点击填入，长按编辑',
+                      child: InkWell(
+                        onTap: () => onSelect(v),
+                        onLongPress: () => onEdit(idx),
+                        borderRadius: BorderRadius.circular(10),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          height: 30,
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? accentColor.withValues(
+                                    alpha: dark ? 0.22 : 0.14)
+                                : cs.surfaceContainerHighest
+                                    .withValues(alpha: 0.8),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: active
+                                  ? accentColor.withValues(alpha: 0.8)
+                                  : cs.outlineVariant.withValues(alpha: 0.35),
+                              width: active ? 1.2 : 0.8,
+                            ),
+                          ),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              formatLabel(v),
+                              style: kMonoStyle.copyWith(
+                                fontSize: 11.5,
+                                fontWeight:
+                                    active ? FontWeight.bold : FontWeight.w600,
+                                color: active ? accentColor : cs.onSurface,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 2),
+      ],
+    );
+  }
+
   Widget _buildViControlCard(
     DeviceInfo info,
     int isenseMvPerA,
     ColorScheme cs,
     bool dark,
   ) {
-    final previewV = double.tryParse(_vCtrl.text) ?? _targetV;
-    final previewI = double.tryParse(_iCtrl.text) ?? _targetI;
+    final ctrl = ref.watch(controlDraftProvider);
+    final (vPresets, iPresets) = ref.watch(
+      settingsProvider.select((s) => (s.voltagePresets, s.currentPresets)),
+    );
+    final previewV = double.tryParse(_vCtrl.text) ?? ctrl.targetV;
+    final previewI = double.tryParse(_iCtrl.text) ?? ctrl.targetI;
     final calcCv = calcDacCvFromVout(
       previewV,
       voutMinV: info.voutMinV,
@@ -1274,32 +1816,18 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // VOUT
-            Row(
-              children: [
-                const Text('目标电压 (VOUT)',
-                    style:
-                        TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                const Spacer(),
-                for (final v in _vPresets)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 4),
-                    child: InkWell(
-                      onTap: () => _applyVout(v),
-                      borderRadius: BorderRadius.circular(999),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 9, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: cs.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text('${v.toInt()}V',
-                            style: kMonoStyle.copyWith(fontSize: 11)),
-                      ),
-                    ),
-                  ),
-              ],
+            // VOUT header + customizable 5-slot quick presets
+            _buildQuickPresetSection(
+              title: '目标电压 (VOUT)',
+              presets: vPresets,
+              currentTarget: ctrl.targetV,
+              accentColor: vColor,
+              formatLabel: formatPresetVoltage,
+              onSelect: _selectVoutPreset,
+              onEdit: (idx) =>
+                  showVoltagePresetsDialog(context, focusIndex: idx),
+              cs: cs,
+              dark: dark,
             ),
             SliderTheme(
               data: SliderTheme.of(context).copyWith(
@@ -1310,15 +1838,13 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
               child: Slider(
                 min: info.voutMinV,
                 max: info.voutMaxV,
-                value: _targetV.clamp(info.voutMinV, info.voutMaxV),
+                value: ctrl.targetV.clamp(info.voutMinV, info.voutMaxV),
                 onChanged: (v) {
-                  setState(() {
-                    _targetV = v;
-                    _vCtrl.text = v.toStringAsFixed(2);
-                  });
+                  ref.read(controlDraftProvider.notifier).setTargetV(v);
+                  _vCtrl.text = v.toStringAsFixed(2);
                 },
                 onChangeEnd: (v) {
-                  if (_viAutoSend) _applyVout(v);
+                  if (ctrl.viAutoSend) _applyVout(v, false);
                 },
               ),
             ),
@@ -1339,7 +1865,16 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
                     style: kDisplayNumStyle.copyWith(
                         fontSize: 20, letterSpacing: 0.6),
                     onTap: () => _selectAll(_vCtrl),
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (text) {
+                      final parsed = double.tryParse(text);
+                      if (parsed != null) {
+                        ref
+                            .read(controlDraftProvider.notifier)
+                            .setTargetV(parsed);
+                      } else {
+                        setState(() {});
+                      }
+                    },
                     onSubmitted: (_) => _applyVout(),
                   ),
                 ),
@@ -1421,32 +1956,18 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
               child: Divider(height: 1),
             ),
 
-            // IOUT
-            Row(
-              children: [
-                const Text('限流电流 (IOUT)',
-                    style:
-                        TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                const Spacer(),
-                for (final i in _iPresets)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 4),
-                    child: InkWell(
-                      onTap: () => _applyIout(i),
-                      borderRadius: BorderRadius.circular(999),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 9, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: cs.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text('${i.toInt()}A',
-                            style: kMonoStyle.copyWith(fontSize: 11)),
-                      ),
-                    ),
-                  ),
-              ],
+            // IOUT header + customizable 5-slot quick presets
+            _buildQuickPresetSection(
+              title: '限流电流 (IOUT)',
+              presets: iPresets,
+              currentTarget: ctrl.targetI,
+              accentColor: iColor,
+              formatLabel: formatPresetCurrent,
+              onSelect: _selectIoutPreset,
+              onEdit: (idx) =>
+                  showCurrentPresetsDialog(context, focusIndex: idx),
+              cs: cs,
+              dark: dark,
             ),
             SliderTheme(
               data: SliderTheme.of(context).copyWith(
@@ -1457,15 +1978,13 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
               child: Slider(
                 min: 0.2,
                 max: info.ioutMaxA,
-                value: _targetI.clamp(0.2, info.ioutMaxA),
+                value: ctrl.targetI.clamp(0.2, info.ioutMaxA),
                 onChanged: (v) {
-                  setState(() {
-                    _targetI = v;
-                    _iCtrl.text = v.toStringAsFixed(2);
-                  });
+                  ref.read(controlDraftProvider.notifier).setTargetI(v);
+                  _iCtrl.text = v.toStringAsFixed(2);
                 },
                 onChangeEnd: (v) {
-                  if (_viAutoSend) _applyIout(v);
+                  if (ctrl.viAutoSend) _applyIout(v, false);
                 },
               ),
             ),
@@ -1486,7 +2005,16 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
                     style: kDisplayNumStyle.copyWith(
                         fontSize: 20, letterSpacing: 0.6),
                     onTap: () => _selectAll(_iCtrl),
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (text) {
+                      final parsed = double.tryParse(text);
+                      if (parsed != null) {
+                        ref
+                            .read(controlDraftProvider.notifier)
+                            .setTargetI(parsed);
+                      } else {
+                        setState(() {});
+                      }
+                    },
                     onSubmitted: (_) => _applyIout(),
                   ),
                 ),
@@ -1895,6 +2423,8 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
 
   Widget _buildFanAndParamSection(Map<int, int> pv, ColorScheme cs) {
     final session = ref.read(powerSessionProvider);
+    final fanDuty =
+        ref.watch(controlDraftProvider.select((c) => c.fanDuty));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1903,7 +2433,7 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
           children: [
             Text('风扇占空比 (25 kHz PWM)',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-            Text('$_fanDuty%',
+            Text('$fanDuty%',
                 style: kMonoStyle.copyWith(
                     fontWeight: FontWeight.bold, color: cs.primary)),
           ],
@@ -1912,8 +2442,9 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
           min: 0,
           max: 100,
           divisions: 100,
-          value: _fanDuty.toDouble(),
-          onChanged: (v) => setState(() => _fanDuty = v.round()),
+          value: fanDuty.toDouble(),
+          onChanged: (v) =>
+              ref.read(controlDraftProvider.notifier).setFanDuty(v.round()),
         ),
         Row(
           children: [
@@ -1927,9 +2458,9 @@ class _DashboardTabState extends ConsumerState<DashboardTab> {
             const SizedBox(width: 8),
             Expanded(
               child: FilledButton(
-                onPressed: () => _exec(() => session.setFan(true, _fanDuty)),
+                onPressed: () => _exec(() => session.setFan(true, fanDuty)),
                 style: FilledButton.styleFrom(minimumSize: const Size(0, 34)),
-                child: Text('设手动 $_fanDuty%',
+                child: Text('设手动 $fanDuty%',
                     style: const TextStyle(fontSize: 12)),
               ),
             ),

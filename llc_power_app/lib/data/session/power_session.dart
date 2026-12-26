@@ -27,6 +27,7 @@ class PowerSession {
   void Function(DeviceInfo info)? onDeviceInfo;
   void Function(int paramId, int value)? onParamValue;
   void Function(AdcRawData adc)? onAdcRaw;
+  void Function(double? vout, double? iout)? onViTargetApplied;
 
   bool get isAttached => _transport != null && _transport!.isOpen;
 
@@ -250,12 +251,16 @@ class PowerSession {
   Future<void> setPower(bool on) =>
       sendCmdReliable(kCmdSetPower, [on ? 1 : 0]);
 
-  Future<void> setVi({double? vout, double? iout}) {
+  Future<void> setVi({double? vout, double? iout}) async {
     final v10 =
         vout == null ? 0xFFFF : (vout * 100).round().clamp(0, 65534);
     final i10 =
         iout == null ? 0xFFFF : (iout * 100).round().clamp(0, 65534);
-    return sendCmdReliable(kCmdSetViTarget, _packTwoU16(v10, i10));
+    await sendCmdReliable(kCmdSetViTarget, _packTwoU16(v10, i10));
+    onViTargetApplied?.call(
+      vout == null ? null : v10 / 100.0,
+      iout == null ? null : i10 / 100.0,
+    );
   }
 
   Future<void> setDac({double? cv, double? cc}) {
