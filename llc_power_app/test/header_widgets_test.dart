@@ -105,8 +105,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('温度'), findsOneWidget);
+    expect(find.text('A'), findsOneWidget);
     expect(find.text('27.3'), findsOneWidget);
-    expect(find.text('A27·B27°'), findsOneWidget);
+    expect(find.text('B'), findsOneWidget);
+    expect(find.text('26.8'), findsOneWidget);
     expect(find.text('OTP 85°'), findsOneWidget);
     expect(find.text('风扇'), findsOneWidget);
     expect(find.text('自动'), findsOneWidget);
@@ -129,12 +131,32 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('52.4'), findsOneWidget);
     expect(find.text('73.2'), findsOneWidget);
-    expect(find.text('A52·B73°'), findsOneWidget);
     expect(find.text('高温'), findsOneWidget);
     expect(find.text('手动'), findsOneWidget);
     expect(find.text('100'), findsOneWidget);
     expect(find.text('满速'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Single probe connected renders "--" for missing channel cleanly.
+    await tester.pumpWidget(
+      _host(
+        const ThermalFanStrip(
+          ta: 26.5,
+          tb: null,
+          fan: 45,
+          fanManual: false,
+          otpLimit01C: 850,
+          dark: false,
+        ),
+        width: 308,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('26.5'), findsOneWidget);
+    expect(find.text('--'), findsOneWidget);
+    expect(find.text('运转'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

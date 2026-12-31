@@ -1,5 +1,16 @@
 # 更新日志 (Changelog)
 
+## v1.0.4 (Build 5) - 2026-12-31
+
+### 上位机与移动端 (`llc_power_app`)
+- 温度状态卡片改为 `A / B` 双探头并列显示（独立按探头温度着色，右上角显示 `OTP` 阈值或升温/高温/过温胶囊，单探头缺失显示 `--`，`flex: 11/9` 兼顾窄屏缩放）。
+- 修复手机端顶部栏缺少 `SafeArea` 与 `SystemUiOverlayStyle` 导致的重叠状态栏及下方约 `70dp` 空白带问题，新增 `_MobileScaffoldBar`（`56dp` 高度，自动适配亮/暗状态栏图标）。
+- 补齐双温度并列显示与 Android 状态栏顶部间距回归测试。
+
+### 发布与 CI
+- 启用固定 Android Release 正式签名（PKCS12 Keystore），从本版起消除临时 `debug` 签名导致的覆盖更新冲突（首次从旧版 `v1.0.3` 升级需卸载重装一次）。
+- GitHub Actions 依赖全面升级至 Node.js 24 主版本（`checkout@v7`、`setup-java@v6`、`upload-artifact@v7`、`download-artifact@v8`、`action-gh-release@v3`）。
+
 ## v1.0.3 (Build 4) - 2026-12-31
 
 ### 固件与协议 (STM32F103C6T6 · 协议 v1.1)

@@ -8,6 +8,7 @@ import 'package:llc_power_app/screens/debug_tab.dart';
 import 'package:llc_power_app/screens/settings_screen.dart';
 import 'package:llc_power_app/theme/app_theme.dart';
 import 'package:llc_power_app/ui/app_localizations.dart';
+import 'package:llc_power_app/widgets/prism_components.dart';
 import 'package:llc_power_app/widgets/thermal_fan_strip.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -186,6 +187,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ThermalFanStrip), findsNothing);
     expect(find.byType(NavigationDock), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Mobile top bar clears Android status bar without leaving a large gap', (tester) async {
+    tester.view.physicalSize = const Size(364, 800);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(top: 43, bottom: 24);
+    tester.view.viewPadding = const FakeViewPadding(top: 43, bottom: 24);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewPadding);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [autoInitProvider.overrideWithValue(false)],
+        child: const LlcPowerApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final logoRect = tester.getRect(find.byType(AppLogoBadge).first);
+    final headerCardRect = tester.getRect(find.byType(PrismCard).first);
+    // Logo must stay strictly below the 43dp status bar.
+    expect(logoRect.top, greaterThanOrEqualTo(43.0));
+    // Gap between logo bottom and the status card top must stay compact (~17dp, not ~70dp).
+    expect(headerCardRect.top - logoRect.bottom, lessThanOrEqualTo(24.0));
     expect(tester.takeException(), isNull);
   });
 

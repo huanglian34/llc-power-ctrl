@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -19,7 +21,7 @@ import 'dashboard_tab.dart';
 import 'debug_tab.dart';
 import 'settings_screen.dart';
 
-const String kAppVersion = 'v1.0.3 (Build 4)';
+const String kAppVersion = 'v1.0.4 (Build 5)';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -571,7 +573,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                       ),
                                     ),
                                     Text(
-                                      'v1.0.3',
+                                      'v1.0.4',
                                       maxLines: 1,
                                       style: kMonoStyle.copyWith(
                                         fontSize: 10,
@@ -1121,8 +1123,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           children: [
             Positioned.fill(
               child: PrismScaffold(
-                bar: ScaffoldBar(
-                  isCompact: false,
+                bar: _MobileScaffoldBar(
                   listenable: _barNotifier,
                   loading: _loadingNotifier,
                   builder: (barCtx) => _buildMobileTopBar(barCtx),
@@ -1197,7 +1198,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final dark = cs.brightness == Brightness.dark;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 10, 8),
+      padding: const EdgeInsets.fromLTRB(12, 6, 10, 6),
       child: SizedBox(
         height: 44,
         child: Row(
@@ -1428,6 +1429,69 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Mobile-height floating bar (`56dp` below status bar) with SafeArea and
+/// adaptive status bar icon contrast so content never leaves a dead gap.
+class _MobileScaffoldBar extends StatelessWidget
+    implements PreferredSizeWidget {
+  const _MobileScaffoldBar({
+    required this.listenable,
+    required this.loading,
+    required this.builder,
+  });
+
+  static const double barHeight = 56.0;
+
+  final Listenable listenable;
+  final ValueListenable<bool> loading;
+  final WidgetBuilder builder;
+
+  @override
+  Size get preferredSize => const Size.fromHeight(barHeight);
+
+  @override
+  Widget build(BuildContext context) {
+    final top = MediaQuery.paddingOf(context).top;
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final overlayStyle = (dark
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark)
+        .copyWith(statusBarColor: const Color(0x00000000));
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: Stack(
+        alignment: Alignment.bottomCenter,
+        clipBehavior: Clip.none,
+        children: [
+          FloatingHeader(
+            backgroundColor: SurfaceLevel.page.colorOf(cs),
+            fadeStart: top / (top + barHeight),
+            overhang: 16,
+            child: SafeArea(
+              bottom: false,
+              child: ListenableBuilder(
+                listenable: listenable,
+                builder: (ctx, _) => builder(ctx),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: -LoadingBar.extent,
+            height: LoadingBar.extent,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: loading,
+              builder: (_, value, _) => LoadingBar(active: value),
+            ),
+          ),
+        ],
       ),
     );
   }

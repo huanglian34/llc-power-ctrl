@@ -78,18 +78,19 @@ class ThermalFanStrip extends StatelessWidget {
       emphasizeTempHint = false;
     }
 
-    final String tempProbeTag;
-    if (hasA && hasB) {
-      tempProbeTag = 'A${ta!.round()}·B${tb!.round()}°';
-    } else if (hasA) {
-      tempProbeTag = '探头 A';
-    } else if (hasB) {
-      tempProbeTag = '探头 B';
-    } else {
-      tempProbeTag = '未接入';
+    Color probeColor(double? t) {
+      if (t == null || !t.isFinite) {
+        return isOtpFault ? AppAccents.danger(dark) : cs.onSurfaceVariant;
+      }
+      if (isOtpFault || t >= otpC || t >= hotThreshold) {
+        return AppAccents.danger(dark);
+      }
+      if (t >= warmThreshold) {
+        return AppAccents.warning(dark);
+      }
+      return _coolAccent(dark);
     }
 
-    final tempValue = maxTemp != null ? maxTemp.toStringAsFixed(1) : '--.-';
     final tempRatio = maxTemp != null ? (maxTemp / otpC).clamp(0.0, 1.0) : 0.0;
     final tempHotAlert =
         isOtpFault || (maxTemp != null && maxTemp >= hotThreshold);
@@ -97,6 +98,9 @@ class ThermalFanStrip extends StatelessWidget {
         '温度 TA: ${hasA ? '${ta!.toStringAsFixed(1)}°C' : '--'} · '
         'TB: ${hasB ? '${tb!.toStringAsFixed(1)}°C' : '--'} · '
         'OTP: ${otpC.toStringAsFixed(1)}°C';
+
+    final colorA = probeColor(ta);
+    final colorB = probeColor(tb);
 
     final hasFan = fan != null;
     final duty = hasFan ? fan!.clamp(0, 100) : 0;
@@ -129,6 +133,7 @@ class ThermalFanStrip extends StatelessWidget {
     return Row(
       children: [
         Expanded(
+          flex: 11,
           child: Tooltip(
             message: tempTooltip,
             child: _MetricPillTile(
@@ -152,31 +157,74 @@ class ThermalFanStrip extends StatelessWidget {
                 ),
               ),
               label: '温度',
-              topTrailing: Text(
-                tempProbeTag,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: kMonoStyle.copyWith(
-                  fontSize: 9,
-                  fontWeight: FontWeight.w600,
-                  height: 1.1,
-                  color: cs.onSurfaceVariant,
-                ),
-              ),
-              value: tempValue,
-              unit: '°C',
-              valueColor: tempAccent,
-              hint: Text(
-                tempHint,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: (emphasizeTempHint ? const TextStyle() : kMonoStyle)
-                    .copyWith(
-                  fontSize: emphasizeTempHint ? 9.5 : 8.8,
-                  fontWeight:
-                      emphasizeTempHint ? FontWeight.w700 : FontWeight.w600,
-                  height: 1.1,
-                  color: emphasizeTempHint ? tempAccent : cs.onSurfaceVariant,
+              topTrailing: emphasizeTempHint
+                  ? DecoratedBox(
+                      decoration: ShapeDecoration(
+                        color: tempAccent.withValues(alpha: dark ? 0.24 : 0.16),
+                        shape: AppShape.full,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1.5,
+                        ),
+                        child: Text(
+                          tempHint,
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 8.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1.05,
+                            color: tempAccent,
+                          ),
+                        ),
+                      ),
+                    )
+                  : Text(
+                      tempHint,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: kMonoStyle.copyWith(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w600,
+                        height: 1.1,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+              body: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    _DualTempReadout(
+                      probe: 'A',
+                      value: hasA ? ta!.toStringAsFixed(1) : '--',
+                      hasValue: hasA,
+                      color: colorA,
+                      labelColor: cs.onSurfaceVariant,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: SizedBox(
+                        width: 1,
+                        height: 13,
+                        child: ColoredBox(
+                          color: tempAccent.withValues(
+                            alpha: dark ? 0.28 : 0.22,
+                          ),
+                        ),
+                      ),
+                    ),
+                    _DualTempReadout(
+                      probe: 'B',
+                      value: hasB ? tb!.toStringAsFixed(1) : '--',
+                      hasValue: hasB,
+                      color: colorB,
+                      labelColor: cs.onSurfaceVariant,
+                    ),
+                  ],
                 ),
               ),
               progress: tempRatio,
@@ -185,6 +233,7 @@ class ThermalFanStrip extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Expanded(
+          flex: 9,
           child: Tooltip(
             message: fanTooltip,
             child: _MetricPillTile(
@@ -243,25 +292,118 @@ class ThermalFanStrip extends StatelessWidget {
                         color: cs.onSurfaceVariant,
                       ),
                     ),
-              value: hasFan ? '$duty' : '--',
-              unit: '%',
-              valueColor: fanNumColor,
-              hint: Text(
-                fanHint,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 9.5,
-                  fontWeight:
-                      duty >= 80 ? FontWeight.w700 : FontWeight.w600,
-                  height: 1.1,
-                  color: fanRunning ? fanAccent : cs.onSurfaceVariant,
-                ),
+              body: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          Text(
+                            hasFan ? '$duty' : '--',
+                            style: kDisplayNumStyle.copyWith(
+                              fontSize: 20,
+                              letterSpacing: 0.4,
+                              height: 0.95,
+                              color: fanNumColor,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Text(
+                            '%',
+                            style: kMonoStyle.copyWith(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              height: 1.0,
+                              color: fanNumColor.withValues(alpha: 0.85),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    fanHint,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight:
+                          duty >= 80 ? FontWeight.w700 : FontWeight.w600,
+                      height: 1.1,
+                      color: fanRunning ? fanAccent : cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
               progress: hasFan ? duty / 100.0 : 0.0,
             ),
           ),
         ),
+      ],
+    );
+  }
+}
+
+class _DualTempReadout extends StatelessWidget {
+  final String probe;
+  final String value;
+  final bool hasValue;
+  final Color color;
+  final Color labelColor;
+
+  const _DualTempReadout({
+    required this.probe,
+    required this.value,
+    required this.hasValue,
+    required this.color,
+    required this.labelColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.baseline,
+      textBaseline: TextBaseline.alphabetic,
+      children: [
+        Text(
+          probe,
+          style: kMonoStyle.copyWith(
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            height: 1.0,
+            color: hasValue ? color.withValues(alpha: 0.85) : labelColor,
+          ),
+        ),
+        const SizedBox(width: 2.5),
+        Text(
+          value,
+          style: kDisplayNumStyle.copyWith(
+            fontSize: 20,
+            letterSpacing: 0.3,
+            height: 0.95,
+            color: color,
+          ),
+        ),
+        if (hasValue)
+          Text(
+            '°',
+            style: kMonoStyle.copyWith(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              height: 1.0,
+              color: color.withValues(alpha: 0.85),
+            ),
+          ),
       ],
     );
   }
@@ -274,10 +416,7 @@ class _MetricPillTile extends StatelessWidget {
   final Widget leading;
   final String label;
   final Widget topTrailing;
-  final String value;
-  final String unit;
-  final Color valueColor;
-  final Widget hint;
+  final Widget body;
   final double progress;
 
   const _MetricPillTile({
@@ -287,10 +426,7 @@ class _MetricPillTile extends StatelessWidget {
     required this.leading,
     required this.label,
     required this.topTrailing,
-    required this.value,
-    required this.unit,
-    required this.valueColor,
-    required this.hint,
+    required this.body,
     required this.progress,
   });
 
@@ -348,47 +484,7 @@ class _MetricPillTile extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 1.5),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Flexible(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.baseline,
-                          textBaseline: TextBaseline.alphabetic,
-                          children: [
-                            Text(
-                              value,
-                              style: kDisplayNumStyle.copyWith(
-                                fontSize: 20,
-                                letterSpacing: 0.4,
-                                height: 0.95,
-                                color: valueColor,
-                              ),
-                            ),
-                            const SizedBox(width: 2),
-                            Text(
-                              unit,
-                              style: kMonoStyle.copyWith(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w700,
-                                height: 1.0,
-                                color: valueColor.withValues(alpha: 0.85),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    hint,
-                  ],
-                ),
+                body,
                 const SizedBox(height: 3),
                 PrismProgressBar(
                   value: progress,
