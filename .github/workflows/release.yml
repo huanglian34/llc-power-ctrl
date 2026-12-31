@@ -13,8 +13,8 @@ jobs:
   build-android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -22,14 +22,43 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Configure Android Release Signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            if [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is set, but KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD is missing."
+              exit 1
+            fi
+            KEYSTORE_PATH="${RUNNER_TEMP}/upload-keystore.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_PATH}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
+            echo "Release keystore restored for signing."
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; falling back to ephemeral debug signing (in-app updates will conflict!)."
+          fi
       - name: Build Android arm64 APK
         working-directory: llc_power_app
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           flutter pub get
           flutter build apk --release --target-platform android-arm64
           TAG="${GITHUB_REF_NAME:-dev}"
           cp build/app/outputs/flutter-apk/app-release.apk "llc_power_app-${TAG}-arm64.apk"
-      - uses: actions/upload-artifact@v4
+          echo "APK signing certificate:"
+          keytool -printcert -jarfile "llc_power_app-${TAG}-arm64.apk" | grep -E "Owner:|SHA256:" || true
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/upload-keystore.jks"
+      - uses: actions/upload-artifact@v7
         with:
           name: android-apk
           path: llc_power_app/llc_power_app-*-arm64.apk
@@ -37,7 +66,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -50,7 +79,7 @@ jobs:
           flutter build windows --release
           $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
           Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "llc_power_app-$tag-windows-x64.zip" -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-zip
           path: llc_power_app/llc_power_app-*-windows-x64.zip
@@ -60,10 +89,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -156,7 +185,7 @@ jobs:
           PY
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           body_path: release_notes.md
           files: |

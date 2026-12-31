@@ -1,0 +1,6 @@
+# Copy this file to `llc_power_app/android/key.properties` (gitignored).
+# Keep your `.jks` keystore and passwords backed up safely outside the repo.
+storePassword=YOUR_STORE_PASSWORD
+keyPassword=YOUR_KEY_PASSWORD
+keyAlias=upload
+storeFile=upload-keystore.jks
