@@ -2,19 +2,27 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/icons/icons.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 import '../core/protocol.dart';
 import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
+import '../ui/app_glyphs.dart';
+import '../widgets/prism_components.dart';
 
 class _FramePreview {
   final bool ok;
   final String info;
   final String hex;
 
-  const _FramePreview({required this.ok, required this.info, required this.hex});
+  const _FramePreview({
+    required this.ok,
+    required this.info,
+    required this.hex,
+  });
 }
 
 class DebugTab extends ConsumerStatefulWidget {
@@ -133,8 +141,11 @@ class _DebugTabState extends ConsumerState<DebugTab> {
       if (mounted && okMsg != null) showAppToast(context, okMsg);
     } catch (e) {
       if (mounted) {
-        showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-            isError: true);
+        showAppToast(
+          context,
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
       }
     }
   }
@@ -150,9 +161,11 @@ class _DebugTabState extends ConsumerState<DebugTab> {
       _sendHistory.insert(0, trimmed);
       if (_sendHistory.length > 20) _sendHistory.removeLast();
     });
-    _exec(() => ref
-        .read(powerSessionProvider)
-        .sendCustom(_sendMode, _freeCtrl.text, appendCrlf: _appendCrlf));
+    _exec(
+      () => ref
+          .read(powerSessionProvider)
+          .sendCustom(_sendMode, _freeCtrl.text, appendCrlf: _appendCrlf),
+    );
   }
 
   @override
@@ -167,9 +180,10 @@ class _DebugTabState extends ConsumerState<DebugTab> {
       settingsProvider.select((s) => s.customSlots),
     );
     final session = ref.read(powerSessionProvider);
-    final cs = Theme.of(context).colorScheme;
-    final dark = Theme.of(context).brightness == Brightness.dark;
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
     final stats = logsState.stats;
+    final bottomPad = context.bottomInset + 24;
 
     if (!_slotsInitialized) {
       _localSlots = List<CustomSlot>.from(customSlots);
@@ -182,145 +196,148 @@ class _DebugTabState extends ConsumerState<DebugTab> {
     final preview = _buildPreview();
     final isDesktop = MediaQuery.sizeOf(context).width >= 1024;
 
-    final monitorBox = Container(
-      height: isDesktop ? null : 210,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: _monitorTab == 'raw'
-          ? (filteredRaw.isEmpty
-              ? Center(
-                  child: Text('等待串口/蓝牙收发数据...',
+    final monitorBox = PrismInsetBox(
+      radius: 14,
+      child: SizedBox(
+        height: isDesktop ? null : 210,
+        child: _monitorTab == 'raw'
+            ? (filteredRaw.isEmpty
+                ? Center(
+                    child: Text(
+                      '等待串口/蓝牙收发数据...',
                       style: TextStyle(
-                          fontSize: 12, color: cs.onSurfaceVariant)))
-              : ListView.builder(
-                  reverse: true,
-                  itemCount: filteredRaw.length,
-                  itemBuilder: (_, idx) {
-                    final item = filteredRaw[filteredRaw.length - 1 - idx];
-                    final body = _viewMode == 'HEX'
-                        ? item.hex
-                        : (_viewMode == 'ASCII'
-                            ? item.ascii
-                            : '${item.hex}  |  ${item.ascii}');
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
-                      child: Text.rich(
-                        TextSpan(
-                          style: kMonoStyle.copyWith(fontSize: 11, height: 1.35),
-                          children: [
-                            TextSpan(
-                              text: '[${item.ts}] ',
-                              style: TextStyle(color: cs.onSurfaceVariant),
+                        fontSize: 12,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    reverse: true,
+                    itemCount: filteredRaw.length,
+                    itemBuilder: (_, idx) {
+                      final item = filteredRaw[filteredRaw.length - 1 - idx];
+                      final body = _viewMode == 'HEX'
+                          ? item.hex
+                          : (_viewMode == 'ASCII'
+                              ? item.ascii
+                              : '${item.hex}  |  ${item.ascii}');
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Text.rich(
+                          TextSpan(
+                            style: kMonoStyle.copyWith(
+                              fontSize: 11,
+                              height: 1.35,
+                              color: cs.onSurface,
                             ),
-                            TextSpan(
-                              text: '${item.dir}(${item.len}B): ',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: item.dir == 'TX'
-                                    ? (dark
-                                        ? Colors.lightBlue.shade300
-                                        : Colors.blue.shade700)
-                                    : (dark
-                                        ? Colors.green.shade300
-                                        : Colors.green.shade700),
+                            children: [
+                              TextSpan(
+                                text: '[${item.ts}] ',
+                                style: TextStyle(color: cs.onSurfaceVariant),
                               ),
-                            ),
-                            TextSpan(text: body),
-                          ],
+                              TextSpan(
+                                text: '${item.dir}(${item.len}B): ',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: item.dir == 'TX'
+                                      ? AppAccents.current(dark)
+                                      : AppAccents.voltage(dark),
+                                ),
+                              ),
+                              TextSpan(text: body),
+                            ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                ))
-          : (logsState.logs.isEmpty
-              ? Center(
-                  child: Text('暂无系统事件或 ACK 记录...',
+                      );
+                    },
+                  ))
+            : (logsState.logs.isEmpty
+                ? Center(
+                    child: Text(
+                      '暂无系统事件或 ACK 记录...',
                       style: TextStyle(
-                          fontSize: 12, color: cs.onSurfaceVariant)))
-              : ListView.builder(
-                  reverse: true,
-                  itemCount: logsState.logs.length,
-                  itemBuilder: (_, idx) {
-                    final item = logsState.logs[logsState.logs.length - 1 - idx];
-                    final Color c;
-                    switch (item.level) {
-                      case LogLevel.ok:
-                        c = dark ? Colors.green.shade300 : Colors.green.shade700;
-                      case LogLevel.err:
-                        c = dark ? Colors.red.shade300 : Colors.red.shade600;
-                      case LogLevel.warn:
-                        c = dark ? Colors.amber.shade300 : Colors.amber.shade800;
-                      case LogLevel.info:
-                        c = cs.onSurface;
-                    }
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
-                      child: Text.rich(
-                        TextSpan(
-                          style: kMonoStyle.copyWith(fontSize: 11, height: 1.35),
-                          children: [
-                            TextSpan(
-                              text: '[${item.ts}] ',
-                              style: TextStyle(color: cs.onSurfaceVariant),
-                            ),
-                            TextSpan(text: item.msg, style: TextStyle(color: c)),
-                          ],
-                        ),
+                        fontSize: 12,
+                        color: cs.onSurfaceVariant,
                       ),
-                    );
-                  },
-                )),
+                    ),
+                  )
+                : ListView.builder(
+                    reverse: true,
+                    itemCount: logsState.logs.length,
+                    itemBuilder: (_, idx) {
+                      final item =
+                          logsState.logs[logsState.logs.length - 1 - idx];
+                      final c = switch (item.level) {
+                        LogLevel.ok => AppAccents.success(dark),
+                        LogLevel.err => AppAccents.danger(dark),
+                        LogLevel.warn => AppAccents.warning(dark),
+                        LogLevel.info => cs.onSurface,
+                      };
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Text.rich(
+                          TextSpan(
+                            style: kMonoStyle.copyWith(
+                              fontSize: 11,
+                              height: 1.35,
+                            ),
+                            children: [
+                              TextSpan(
+                                text: '[${item.ts}] ',
+                                style: TextStyle(color: cs.onSurfaceVariant),
+                              ),
+                              TextSpan(
+                                text: item.msg,
+                                style: TextStyle(color: c),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  )),
+      ),
     );
 
-    final monitorCard = Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                const Text('协议监视器',
-                    style:
-                        TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                SegmentedButton<String>(
-                  showSelectedIcon: false,
-                  style:
-                      const ButtonStyle(visualDensity: VisualDensity.compact),
-                  segments: const [
-                    ButtonSegment(
-                        value: 'raw',
-                        label: Text('原始收发', style: TextStyle(fontSize: 11))),
-                    ButtonSegment(
-                        value: 'event',
-                        label: Text('系统/ACK', style: TextStyle(fontSize: 11))),
-                  ],
-                  selected: {_monitorTab},
-                  onSelectionChanged: (s) =>
-                      setState(() => _monitorTab = s.first),
-                ),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
+    final monitorCard = PrismCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Builder(
+            builder: (_) {
+              final segBar = PrismSegmentBar<String>(
+                height: 30,
+                fontSize: 11,
+                segments: const [
+                  ('raw', '原始收发'),
+                  ('event', '系统/ACK'),
+                ],
+                value: _monitorTab,
+                onChanged: (v) => setState(() => _monitorTab = v),
+              );
+              final actionBtns = <Widget>[
+                PrismIconBtn(
+                  glyph: _paused ? AppGlyphs.play : AppGlyphs.pause,
+                  size: 28,
+                  iconSize: 14,
+                  tonal: true,
                   tooltip: _paused ? '继续' : '暂停',
-                  icon:
-                      Icon(_paused ? Icons.play_arrow : Icons.pause, size: 18),
                   onPressed: () => setState(() => _paused = !_paused),
                 ),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
+                const SizedBox(width: 4),
+                PrismIconBtn(
+                  glyph: Glyphs.copy,
+                  size: 28,
+                  iconSize: 14,
+                  tonal: true,
                   tooltip: '复制当前日志',
-                  icon: const Icon(Icons.copy, size: 17),
                   onPressed: () {
                     final text = _monitorTab == 'raw'
                         ? filteredRaw
-                            .map((e) =>
-                                '[${e.ts}] ${e.dir}(${e.len}B): ${_viewMode == 'ASCII' ? e.ascii : e.hex}')
+                            .map(
+                              (e) =>
+                                  '[${e.ts}] ${e.dir}(${e.len}B): ${_viewMode == 'ASCII' ? e.ascii : e.hex}',
+                            )
                             .join('\n')
                         : logsState.logs
                             .map((e) => '[${e.ts}] ${e.msg}')
@@ -333,266 +350,394 @@ class _DebugTabState extends ConsumerState<DebugTab> {
                     showAppToast(context, '日志已复制到剪贴板');
                   },
                 ),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
+                const SizedBox(width: 4),
+                PrismIconBtn(
+                  glyph: AppGlyphs.trash,
+                  size: 28,
+                  iconSize: 14,
+                  tonal: true,
                   tooltip: '清空',
-                  icon: const Icon(Icons.delete_outline, size: 18),
                   onPressed: () => ref
                       .read(logsProvider.notifier)
                       .clear(_monitorTab == 'raw' ? 'raw' : 'main'),
                 ),
+              ];
+              final titleText = Text(
+                '协议监视器',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: cs.onSurface,
+                ),
+              );
+              if (isDesktop) {
+                return Row(
+                  children: [
+                    titleText,
+                    const SizedBox(width: 10),
+                    SizedBox(width: 156, child: segBar),
+                    const Spacer(),
+                    ...actionBtns,
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      titleText,
+                      const Spacer(),
+                      ...actionBtns,
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  segBar,
+                ],
+              );
+            },
+          ),
+          if (_monitorTab == 'raw') ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final d in const ['ALL', 'TX', 'RX'])
+                  PrismFilterChip(
+                    label: d == 'ALL' ? '全部' : '仅 $d',
+                    selected: _dirFilter == d,
+                    onTap: () => setState(() => _dirFilter = d),
+                  ),
+                for (final m in const ['HEX', 'ASCII', 'BOTH'])
+                  PrismFilterChip(
+                    label: m == 'BOTH' ? 'Hex+Asc' : m,
+                    mono: true,
+                    selected: _viewMode == m,
+                    onTap: () => setState(() => _viewMode = m),
+                  ),
               ],
             ),
-            if (_monitorTab == 'raw') ...[
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  for (final d in const ['ALL', 'TX', 'RX'])
-                    ChoiceChip(
-                      label: Text(d == 'ALL' ? '全部' : '仅 $d',
-                          style: const TextStyle(fontSize: 11)),
-                      selected: _dirFilter == d,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) => setState(() => _dirFilter = d),
-                    ),
-                  for (final m in const ['HEX', 'ASCII', 'BOTH'])
-                    ChoiceChip(
-                      label: Text(m == 'BOTH' ? 'Hex+Asc' : m,
-                          style: const TextStyle(fontSize: 11)),
-                      selected: _viewMode == m,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) => setState(() => _viewMode = m),
-                    ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 6),
-            Text(
-              'TX ${stats.txCount}(${stats.txBytes}B) · RX ${stats.rxCount}(${stats.rxBytes}B) · CRC错 ${stats.crcErrors}',
-              style: kMonoStyle.copyWith(
-                  fontSize: 10, color: cs.onSurfaceVariant),
-            ),
-            const SizedBox(height: 8),
-            if (isDesktop) Expanded(child: monitorBox) else monitorBox,
           ],
-        ),
+          const SizedBox(height: 6),
+          Text(
+            'TX ${stats.txCount}(${stats.txBytes}B) · RX ${stats.rxCount}(${stats.rxBytes}B) · CRC错 ${stats.crcErrors}',
+            style: kMonoStyle.copyWith(
+              fontSize: 10,
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (isDesktop) Expanded(child: monitorBox) else monitorBox,
+        ],
       ),
     );
 
-    final senderCard = Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    const Text('自由发送',
-                        style: TextStyle(
-                            fontSize: 14, fontWeight: FontWeight.bold)),
-                    const Spacer(),
-                    if (_sendHistory.isNotEmpty)
-                      PopupMenuButton<String>(
-                        tooltip: '发送历史',
-                        icon: const Icon(Icons.history, size: 18),
-                        onSelected: (v) => setState(() => _freeCtrl.text = v),
-                        itemBuilder: (_) => _sendHistory
-                            .map((h) => PopupMenuItem(
-                                value: h,
-                                child: Text(h,
-                                    style: kMonoStyle.copyWith(fontSize: 12))))
-                            .toList(),
+    final senderCard = PrismCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                '自由发送',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: cs.onSurface,
+                ),
+              ),
+              const Spacer(),
+              if (_sendHistory.isNotEmpty)
+                PopupAnchor(
+                  placement: PopupPlacement.overAnchorEnd,
+                  targetBuilder: (open) => PrismIconBtn(
+                    glyph: AppGlyphs.history,
+                    size: 28,
+                    iconSize: 15,
+                    tonal: true,
+                    tooltip: '发送历史',
+                    onPressed: open,
+                  ),
+                  popupBuilder: (_) => PopupMenu(
+                    items: [
+                      for (final h in _sendHistory)
+                        PopupMenuItem(
+                          label: h,
+                          onPressed: () => setState(() => _freeCtrl.text = h),
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          PrismSegmentBar<String>(
+            height: 34,
+            fontSize: 11.5,
+            segments: const [
+              ('FRAME', '自动封帧'),
+              ('HEX', '原始 Hex'),
+              ('ASCII', 'ASCII'),
+            ],
+            value: _sendMode,
+            onChanged: (v) {
+              setState(() => _sendMode = v);
+              if (_repeatEn) _syncRepeatTimer();
+            },
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              if (_sendMode == 'ASCII') ...[
+                PressRegion(
+                  onTap: () => setState(() => _appendCrlf = !_appendCrlf),
+                  shape: AppShape.sm,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 26,
+                        height: 26,
+                        child: FittedBox(
+                          child: Checkbox(
+                            value: _appendCrlf,
+                            onChanged: (v) =>
+                                setState(() => _appendCrlf = v ?? true),
+                          ),
+                        ),
                       ),
+                      const SizedBox(width: 2),
+                      Text(
+                        '追加 \\r\\n',
+                        style: TextStyle(fontSize: 11, color: cs.onSurface),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
+              PressRegion(
+                onTap: connected
+                    ? () {
+                        setState(() => _repeatEn = !_repeatEn);
+                        _syncRepeatTimer();
+                      }
+                    : null,
+                shape: AppShape.sm,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 26,
+                      height: 26,
+                      child: FittedBox(
+                        child: Checkbox(
+                          value: _repeatEn,
+                          onChanged: connected
+                              ? (v) {
+                                  setState(() => _repeatEn = v ?? false);
+                                  _syncRepeatTimer();
+                                }
+                              : null,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Text(
+                      '定时循环',
+                      style: TextStyle(fontSize: 11, color: cs.onSurface),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                SegmentedButton<String>(
-                  showSelectedIcon: false,
-                  style:
-                      const ButtonStyle(visualDensity: VisualDensity.compact),
-                  segments: const [
-                    ButtonSegment(
-                        value: 'FRAME',
-                        label: Text('自动封帧', style: TextStyle(fontSize: 12))),
-                    ButtonSegment(
-                        value: 'HEX',
-                        label: Text('原始 Hex', style: TextStyle(fontSize: 12))),
-                    ButtonSegment(
-                        value: 'ASCII',
-                        label: Text('ASCII', style: TextStyle(fontSize: 12))),
-                  ],
-                  selected: {_sendMode},
-                  onSelectionChanged: (s) {
-                    setState(() => _sendMode = s.first);
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 70,
+                child: PrismTextField(
+                  controller: _repeatMsCtrl,
+                  height: 30,
+                  radius: 8,
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.right,
+                  style: kMonoStyle.copyWith(fontSize: 12),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  onChanged: (_) {
                     if (_repeatEn) _syncRepeatTimer();
                   },
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    if (_sendMode == 'ASCII') ...[
-                      SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: Checkbox(
-                          value: _appendCrlf,
-                          onChanged: (v) =>
-                              setState(() => _appendCrlf = v ?? true),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      ),
-                      const Text('追加 \\r\\n', style: TextStyle(fontSize: 11)),
-                      const SizedBox(width: 12),
-                    ],
-                    SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: Checkbox(
-                        value: _repeatEn,
-                        onChanged: connected
-                            ? (v) {
-                                setState(() => _repeatEn = v ?? false);
-                                _syncRepeatTimer();
-                              }
-                            : null,
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ),
-                    const Text('定时循环', style: TextStyle(fontSize: 11)),
-                    const SizedBox(width: 6),
-                    SizedBox(
-                      width: 68,
-                      child: TextField(
-                        controller: _repeatMsCtrl,
-                        keyboardType: TextInputType.number,
-                        textAlign: TextAlign.right,
-                        style: kMonoStyle.copyWith(fontSize: 12),
-                        onChanged: (_) {
-                          if (_repeatEn) _syncRepeatTimer();
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Text('ms',
-                        style: TextStyle(
-                            fontSize: 11, color: cs.onSurfaceVariant)),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _freeCtrl,
-                        style: kMonoStyle.copyWith(
-                            fontSize: 12, fontWeight: FontWeight.w600),
-                        decoration: const InputDecoration(
-                          hintText: 'FRAME: 01 或 04 C0 12 FF FF',
-                        ),
-                        onChanged: (_) => setState(() {}),
-                        onSubmitted: (_) => _sendFree(),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton.icon(
-                      onPressed: (!connected || !preview.ok) ? null : _sendFree,
-                      icon: const Icon(Icons.send, size: 15),
-                      label: const Text('发送'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHighest.withValues(alpha: 0.6),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        preview.info,
-                        style: kMonoStyle.copyWith(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: preview.ok
-                              ? (dark
-                                  ? Colors.green.shade300
-                                  : Colors.green.shade700)
-                              : Colors.red.shade600,
-                        ),
-                      ),
-                      if (preview.hex.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(preview.hex,
-                            style: kMonoStyle.copyWith(fontSize: 11)),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                'ms',
+                style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+              ),
+            ],
           ),
-    );
-
-    final quickCmdCard = Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: PrismTextField(
+                  controller: _freeCtrl,
+                  height: 36,
+                  radius: 10,
+                  hintText: 'FRAME: 01 或 04 C0 12 FF FF',
+                  style: kMonoStyle.copyWith(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: (_) => _sendFree(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              PrismButton(
+                label: '发送',
+                glyph: AppGlyphs.send,
+                height: 36,
+                onPressed: (!connected || !preview.ok) ? null : _sendFree,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          PrismInsetBox(
+            radius: 10,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('快捷协议命令 (v1.0)',
-                    style:
-                        TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 10),
-                _QuickCmdGroup(
-                  title: '电源与保护',
-                  children: [
-                    _QuickBtn('开启 ON', Colors.green, connected,
-                        () => _exec(() => session.setPower(true))),
-                    _QuickBtn('关闭 OFF', Colors.red, connected,
-                        () => _exec(() => session.setPower(false))),
-                    _QuickBtn('清故障', null, connected,
-                        () => _exec(() => session.sysAction(kSysActClearFault))),
-                    _QuickBtn('电流校零', null, connected,
-                        () => _exec(() => session.sysAction(kSysActCalZero))),
-                  ],
+                Text(
+                  preview.info,
+                  style: kMonoStyle.copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: preview.ok
+                        ? AppAccents.success(dark)
+                        : AppAccents.danger(dark),
+                  ),
                 ),
-                const SizedBox(height: 8),
-                _QuickCmdGroup(
-                  title: '查询与推送',
-                  children: [
-                    _QuickBtn('查遥测', cs.primary, connected,
-                        () => _exec(() => session.queryTelemetry())),
-                    _QuickBtn('读 ADC', null, connected,
-                        () => _exec(() => session.sysAction(kSysActGetAdcRaw))),
-                    _QuickBtn('设备信息', null, connected,
-                        () => _exec(() => session.sysAction(kSysActGetInfo))),
-                    _QuickBtn('推 250ms', null, connected,
-                        () => _exec(() => session.setStream(250))),
-                    _QuickBtn('停推 0ms', null, connected,
-                        () => _exec(() => session.setStream(0))),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                _QuickCmdGroup(
-                  title: '风扇与存储',
-                  children: [
-                    _QuickBtn('风扇自动', null, connected,
-                        () => _exec(() => session.setFan(false, 0))),
-                    _QuickBtn('风扇 50%', null, connected,
-                        () => _exec(() => session.setFan(true, 50))),
-                    _QuickBtn('校准存 Flash', null, connected,
-                        () => _exec(() => session.sysAction(kSysActSaveCalib))),
-                  ],
-                ),
+                if (preview.hex.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    preview.hex,
+                    style: kMonoStyle.copyWith(
+                      fontSize: 11,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
+        ],
+      ),
+    );
+
+    final quickCmdCard = PrismCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '快捷协议命令 (v1.0)',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.bold,
+              color: cs.onSurface,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _QuickCmdGroup(
+            title: '电源与保护',
+            children: [
+              _QuickBtn(
+                '开启 ON',
+                AppAccents.success(dark),
+                connected,
+                () => _exec(() => session.setPower(true)),
+              ),
+              _QuickBtn(
+                '关闭 OFF',
+                AppAccents.danger(dark),
+                connected,
+                () => _exec(() => session.setPower(false)),
+              ),
+              _QuickBtn(
+                '清故障',
+                null,
+                connected,
+                () => _exec(() => session.sysAction(kSysActClearFault)),
+              ),
+              _QuickBtn(
+                '电流校零',
+                null,
+                connected,
+                () => _exec(() => session.sysAction(kSysActCalZero)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _QuickCmdGroup(
+            title: '查询与推送',
+            children: [
+              _QuickBtn(
+                '查遥测',
+                cs.primary,
+                connected,
+                () => _exec(() => session.queryTelemetry()),
+              ),
+              _QuickBtn(
+                '读 ADC',
+                null,
+                connected,
+                () => _exec(() => session.sysAction(kSysActGetAdcRaw)),
+              ),
+              _QuickBtn(
+                '设备信息',
+                null,
+                connected,
+                () => _exec(() => session.sysAction(kSysActGetInfo)),
+              ),
+              _QuickBtn(
+                '推 250ms',
+                null,
+                connected,
+                () => _exec(() => session.setStream(250)),
+              ),
+              _QuickBtn(
+                '停推 0ms',
+                null,
+                connected,
+                () => _exec(() => session.setStream(0)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _QuickCmdGroup(
+            title: '风扇与存储',
+            children: [
+              _QuickBtn(
+                '风扇自动',
+                null,
+                connected,
+                () => _exec(() => session.setFan(false, 0)),
+              ),
+              _QuickBtn(
+                '风扇 50%',
+                null,
+                connected,
+                () => _exec(() => session.setFan(true, 50)),
+              ),
+              _QuickBtn(
+                '校准存 Flash',
+                null,
+                connected,
+                () => _exec(() => session.sysAction(kSysActSaveCalib)),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
 
     final slotListChildren = [
@@ -602,68 +747,74 @@ class _DebugTabState extends ConsumerState<DebugTab> {
           slot: _localSlots[i],
           connected: connected,
           onChanged: (next) => setState(() => _localSlots[i] = next),
-          onSend: () => _exec(() => session.sendCustom(
-              _localSlots[i].mode, _localSlots[i].data,
-              appendCrlf: _appendCrlf)),
+          onSend: () => _exec(
+            () => session.sendCustom(
+              _localSlots[i].mode,
+              _localSlots[i].data,
+              appendCrlf: _appendCrlf,
+            ),
+          ),
           onDelete: () => setState(() => _localSlots.removeAt(i)),
         ),
     ];
 
-    final slotsCard = Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Text('自定义命令槽 (${_localSlots.length})',
-                    style: const TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.bold)),
-                const Spacer(),
-                FilledButton.tonalIcon(
-                  onPressed: () {
-                    setState(() {
-                      _localSlots.add(const CustomSlot(
-                          name: '新命令', mode: 'FRAME', data: '01'));
-                    });
-                  },
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(0, 30),
-                  ),
-                  icon: const Icon(Icons.add, size: 15),
-                  label: const Text('新增', style: TextStyle(fontSize: 11)),
+    final slotsCard = PrismCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                '自定义命令槽 (${_localSlots.length})',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: cs.onSurface,
                 ),
-                const SizedBox(width: 6),
-                FilledButton.icon(
-                  onPressed: () => _exec(
-                      () => ref
-                          .read(settingsProvider.notifier)
-                          .saveCustomSlots(_localSlots),
-                      '自定义命令槽已保存到本地'),
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(0, 30),
-                  ),
-                  icon: const Icon(Icons.save, size: 15),
-                  label: const Text('保存', style: TextStyle(fontSize: 11)),
+              ),
+              const Spacer(),
+              PrismButton.tonal(
+                label: '新增',
+                glyph: AppGlyphs.add,
+                height: 30,
+                fontSize: 11,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                onPressed: () {
+                  setState(() {
+                    _localSlots.add(
+                      const CustomSlot(name: '新命令', mode: 'FRAME', data: '01'),
+                    );
+                  });
+                },
+              ),
+              const SizedBox(width: 6),
+              PrismButton(
+                label: '保存',
+                glyph: AppGlyphs.save,
+                height: 30,
+                fontSize: 11,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                onPressed: () => _exec(
+                  () => ref
+                      .read(settingsProvider.notifier)
+                      .saveCustomSlots(_localSlots),
+                  '自定义命令槽已保存到本地',
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            if (isDesktop)
-              Expanded(child: ListView(children: slotListChildren))
-            else
-              ...slotListChildren,
-          ],
-        ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (isDesktop)
+            Expanded(child: ListView(children: slotListChildren))
+          else
+            ...slotListChildren,
+        ],
       ),
     );
 
     if (isDesktop) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -696,7 +847,8 @@ class _DebugTabState extends ConsumerState<DebugTab> {
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: EdgeInsets.fromLTRB(14, 4, 14, bottomPad),
       children: [
         monitorCard,
         const SizedBox(height: 12),
@@ -718,12 +870,14 @@ class _QuickCmdGroup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final cs = context.colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title,
-            style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+        Text(
+          title,
+          style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+        ),
         const SizedBox(height: 6),
         Wrap(spacing: 6, runSpacing: 6, children: children),
       ],
@@ -741,20 +895,21 @@ class _QuickBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return FilledButton.tonal(
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    return PrismButton.tonal(
+      label: label,
+      height: 31,
+      fontSize: 11.5,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      backgroundColor: tint?.withValues(alpha: dark ? 0.2 : 0.14),
+      foregroundColor: tint,
       onPressed: enabled ? onPressed : null,
-      style: FilledButton.styleFrom(
-        backgroundColor: tint?.withValues(alpha: 0.16),
-        foregroundColor: tint,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        minimumSize: const Size(0, 32),
-      ),
-      child: Text(label, style: const TextStyle(fontSize: 12)),
     );
   }
 }
 
-class _SlotRow extends StatelessWidget {
+class _SlotRow extends StatefulWidget {
   final CustomSlot slot;
   final bool connected;
   final ValueChanged<CustomSlot> onChanged;
@@ -771,51 +926,92 @@ class _SlotRow extends StatelessWidget {
   });
 
   @override
+  State<_SlotRow> createState() => _SlotRowState();
+}
+
+class _SlotRowState extends State<_SlotRow> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _dataCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.slot.name);
+    _dataCtrl = TextEditingController(text: widget.slot.data);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SlotRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.slot.name != widget.slot.name &&
+        _nameCtrl.text != widget.slot.name) {
+      _nameCtrl.text = widget.slot.name;
+    }
+    if (oldWidget.slot.data != widget.slot.data &&
+        _dataCtrl.text != widget.slot.data) {
+      _dataCtrl.text = widget.slot.data;
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _dataCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
+    return PrismInsetBox(
       margin: const EdgeInsets.only(bottom: 8),
+      radius: 14,
       padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(14),
-      ),
       child: Column(
         children: [
           Row(
             children: [
               Expanded(
-                child: TextFormField(
-                  initialValue: slot.name,
+                child: PrismTextField(
+                  controller: _nameCtrl,
+                  height: 32,
+                  radius: 9,
+                  hintText: '命令名称',
                   style: const TextStyle(
-                      fontSize: 12, fontWeight: FontWeight.w600),
-                  decoration: const InputDecoration(hintText: '命令名称'),
-                  onChanged: (v) => onChanged(slot.copyWith(name: v)),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  onChanged: (v) =>
+                      widget.onChanged(widget.slot.copyWith(name: v)),
                 ),
               ),
               const SizedBox(width: 6),
-              DropdownButton<String>(
-                value: slot.mode,
-                underline: const SizedBox.shrink(),
-                isDense: true,
-                style: kMonoStyle.copyWith(
+              SizedBox(
+                width: 82,
+                child: PrismDropdown<String>(
+                  height: 32,
+                  radius: 9,
+                  compact: true,
+                  value: widget.slot.mode,
+                  textStyle: kMonoStyle.copyWith(
                     fontSize: 11,
                     fontWeight: FontWeight.bold,
-                    color: cs.onSurface),
-                items: const [
-                  DropdownMenuItem(value: 'FRAME', child: Text('FRAME')),
-                  DropdownMenuItem(value: 'HEX', child: Text('HEX')),
-                  DropdownMenuItem(value: 'ASCII', child: Text('ASCII')),
-                ],
-                onChanged: (m) {
-                  if (m != null) onChanged(slot.copyWith(mode: m));
-                },
+                  ),
+                  items: const [
+                    ('FRAME', 'FRAME', null),
+                    ('HEX', 'HEX', null),
+                    ('ASCII', 'ASCII', null),
+                  ],
+                  onChanged: (m) =>
+                      widget.onChanged(widget.slot.copyWith(mode: m)),
+                ),
               ),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.delete_outline,
-                    size: 18, color: cs.onSurfaceVariant),
-                onPressed: onDelete,
+              const SizedBox(width: 4),
+              PrismIconBtn(
+                glyph: AppGlyphs.trash,
+                size: 30,
+                iconSize: 15,
+                tooltip: '删除命令槽',
+                onPressed: widget.onDelete,
               ),
             ],
           ),
@@ -823,21 +1019,23 @@ class _SlotRow extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: TextFormField(
-                  initialValue: slot.data,
+                child: PrismTextField(
+                  controller: _dataCtrl,
+                  height: 32,
+                  radius: 9,
+                  hintText: '数据内容',
                   style: kMonoStyle.copyWith(fontSize: 12),
-                  decoration: const InputDecoration(hintText: '数据内容'),
-                  onChanged: (v) => onChanged(slot.copyWith(data: v)),
+                  onChanged: (v) =>
+                      widget.onChanged(widget.slot.copyWith(data: v)),
                 ),
               ),
               const SizedBox(width: 6),
-              FilledButton.tonal(
-                onPressed: connected ? onSend : null,
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  minimumSize: const Size(0, 34),
-                ),
-                child: const Text('发送', style: TextStyle(fontSize: 12)),
+              PrismButton.tonal(
+                label: '发送',
+                height: 32,
+                fontSize: 12,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                onPressed: widget.connected ? widget.onSend : null,
               ),
             ],
           ),

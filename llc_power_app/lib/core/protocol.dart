@@ -34,6 +34,8 @@ const int kSysActGetInfo = 0x03;
 const int kSysActGetAdcRaw = 0x04;
 const int kSysActSaveCalib = 0x05;
 const int kSysActResetCalib = 0x06;
+const int kSysActSaveUserCfg = 0x07;
+const int kSysActResetUserCfg = 0x08;
 
 const int kParamOvpLimitMv = 0x01;
 const int kParamOcpLimitMa = 0x02;
@@ -44,6 +46,9 @@ const int kParamDacCvGain = 0x06;
 const int kParamDacCvOffset = 0x07;
 const int kParamDacCcGain = 0x08;
 const int kParamDacCcOffset = 0x09;
+const int kParamTargetVoutMv = 0x0A;
+const int kParamTargetIoutMa = 0x0B;
+const int kParamFanState = 0x0C;
 
 const String kCh9141NotifyUuid = '0000fff1-0000-1000-8000-00805f9b34fb';
 const String kCh9141WriteUuid = '0000fff2-0000-1000-8000-00805f9b34fb';
@@ -54,6 +59,7 @@ const Map<int, String> kErrNames = {
   2: 'UNKNOWN_CMD',
   3: 'BAD_PARAM',
   4: 'FAULT_LOCK',
+  5: 'NOT_STANDBY',
 };
 
 const Map<int, String> kStateNames = {

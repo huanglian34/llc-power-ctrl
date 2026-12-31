@@ -1,10 +1,12 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 import 'package:llc_power_app/providers/app_providers.dart';
 import 'package:llc_power_app/theme/app_theme.dart';
+import 'package:llc_power_app/ui/app_localizations.dart';
+import 'package:llc_power_app/widgets/prism_components.dart';
 import 'package:llc_power_app/widgets/update_dialog.dart';
 
 class _FakeUpdateNotifier extends UpdateNotifier {
@@ -51,15 +53,23 @@ void main() {
           autoInitProvider.overrideWithValue(false),
           updateProvider.overrideWith(() => _FakeUpdateNotifier(seeded)),
         ],
-        child: ShadApp(
-          theme: buildShadTheme(SeedTheme.shadcn, false),
-          materialThemeBuilder: (_, _) => buildAppTheme(SeedTheme.shadcn, false),
+        child: PrismApp(
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+          localizationsDelegates: appLocalizationsDelegates,
+          theme: buildAppTheme(SeedTheme.shadcn, false),
+          builder: (_, child) => ViewScope(
+            size: const Size(390, 844),
+            isMobile: true,
+            child: child!,
+          ),
           home: Builder(
-            builder: (context) => Scaffold(
-              body: Center(
-                child: ElevatedButton(
+            builder: (context) => Surface(
+              color: SurfaceLevel.page.colorOf(context.colorScheme),
+              child: Center(
+                child: PrismButton(
+                  label: 'open',
                   onPressed: () => showUpdateDialog(context),
-                  child: const Text('open'),
                 ),
               ),
             ),
@@ -70,11 +80,8 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
 
-    final dialogCard = find.descendant(
-      of: find.byType(Dialog),
-      matching: find.byType(Material),
-    );
-    final dialogRect = tester.getRect(dialogCard.first);
+    final dialogCard = find.byKey(const ValueKey('prism_modal_surface'));
+    final dialogRect = tester.getRect(dialogCard);
     expect(dialogRect.left, greaterThanOrEqualTo(18));
     expect(dialogRect.right, lessThanOrEqualTo(372));
 
@@ -84,7 +91,6 @@ void main() {
     expect(find.text('跳过此版本'), findsOneWidget);
     expect(find.text('查看发行页面'), findsOneWidget);
 
-    // Secondary actions should sit side-by-side on the same row.
     final laterRect = tester.getRect(find.text('稍后'));
     final skipRect = tester.getRect(find.text('跳过此版本'));
     expect((laterRect.center.dy - skipRect.center.dy).abs(), lessThan(4));

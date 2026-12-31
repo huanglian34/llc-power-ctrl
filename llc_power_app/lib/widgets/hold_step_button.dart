@@ -1,18 +1,20 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:prism_ui/icons/icons.dart';
+import 'package:prism_ui/prism_ui.dart';
 
-/// A tonal circular icon button that fires [onStep] on tap,
+/// A tonal circular glyph button that fires [onStep] on tap,
 /// and repeats with gentle acceleration while long-pressed.
 class HoldStepButton extends StatefulWidget {
-  final IconData icon;
+  final Glyph glyph;
   final String? tooltip;
   final VoidCallback onStep;
 
   const HoldStepButton({
     super.key,
-    required this.icon,
+    required this.glyph,
     required this.onStep,
     this.tooltip,
   });
@@ -36,7 +38,6 @@ class _HoldStepButtonState extends State<HoldStepButton> {
         return;
       }
       _ticks++;
-      // Accelerate after 8 ticks
       if (_ticks > 8) {
         widget.onStep();
       }
@@ -57,24 +58,29 @@ class _HoldStepButtonState extends State<HoldStepButton> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
     final child = GestureDetector(
       onLongPressStart: (_) => _startHold(),
       onLongPressEnd: (_) => _stopHold(),
       onLongPressCancel: _stopHold,
-      child: Material(
-        color: cs.secondaryContainer,
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () {
-            HapticFeedback.selectionClick();
-            widget.onStep();
-          },
-          child: SizedBox(
-            width: 34,
-            height: 34,
-            child: Icon(widget.icon, size: 16, color: cs.onSecondaryContainer),
+      child: PressRegion(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          widget.onStep();
+        },
+        shape: AppShape.circle,
+        fill: cs.surfaceContainerHighest.withValues(alpha: dark ? 0.85 : 0.9),
+        overlay: PressRegion.pressOverlay,
+        child: SizedBox(
+          width: 34,
+          height: 34,
+          child: Center(
+            child: GlyphIcon(
+              widget.glyph,
+              size: 16,
+              color: cs.onSurface,
+            ),
           ),
         ),
       ),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart' hide LogLevel;
 import 'package:permission_handler/permission_handler.dart';
 
@@ -29,6 +30,10 @@ class BleConnectResult {
 
 /// BLE CH9141 transparent UART transport.
 class BleCh9141Transport implements PowerTransport {
+  static const MethodChannel _deviceChannel =
+      MethodChannel('com.llcpower.llc_power_app/device');
+  static int? _cachedSdkInt;
+
   final Map<String, BluetoothDevice> _scannedDeviceMap = {};
   final Map<String, String> _knownNameMap = {};
 
@@ -59,36 +64,76 @@ class BleCh9141Transport implements PowerTransport {
     _txChunk = txChunk.clamp(20, _maxPayload);
   }
 
+  Future<int> _androidSdkInt() async {
+    final cached = _cachedSdkInt;
+    if (cached != null) return cached;
+    try {
+      final sdk = await _deviceChannel.invokeMethod<int>('getSdkInt');
+      if (sdk != null && sdk > 0) {
+        _cachedSdkInt = sdk;
+        return sdk;
+      }
+    } catch (_) {}
+    return 31;
+  }
+
   Future<void> ensurePermissions() async {
     if (!Platform.isAndroid) return;
 
-    final statuses = await [
-      Permission.bluetoothScan,
-      Permission.bluetoothConnect,
-      Permission.locationWhenInUse,
-    ].request();
+    final sdkInt = await _androidSdkInt();
+    if (sdkInt >= 31) {
+      // Android 12+ declares BLUETOOTH_SCAN with neverForLocation, so location
+      // permission is neither declared for API 31+ nor required to scan.
+      final statuses = await [
+        Permission.bluetoothScan,
+        Permission.bluetoothConnect,
+      ].request();
 
-    final scanDenied = statuses[Permission.bluetoothScan]?.isDenied ?? false;
-    final connDenied = statuses[Permission.bluetoothConnect]?.isDenied ?? false;
-    final scanPermDenied =
-        statuses[Permission.bluetoothScan]?.isPermanentlyDenied ?? false;
-    final connPermDenied =
-        statuses[Permission.bluetoothConnect]?.isPermanentlyDenied ?? false;
-
-    if (scanPermDenied || connPermDenied) {
-      throw Exception('蓝牙权限已被永久拒绝，请在系统设置中授予附近设备/蓝牙权限');
+      final scanPermDenied =
+          statuses[Permission.bluetoothScan]?.isPermanentlyDenied ?? false;
+      final connPermDenied =
+          statuses[Permission.bluetoothConnect]?.isPermanentlyDenied ?? false;
+      if (scanPermDenied || connPermDenied) {
+        throw Exception('蓝牙权限已被永久拒绝，请在系统设置中授予“附近设备”权限');
+      }
+      final scanDenied = statuses[Permission.bluetoothScan]?.isDenied ?? false;
+      final connDenied =
+          statuses[Permission.bluetoothConnect]?.isDenied ?? false;
+      if (scanDenied || connDenied) {
+        throw Exception('请授予蓝牙扫描与连接权限后再试');
+      }
+    } else {
+      // Android <= 11 requires Location permission + active Location service.
+      final locStatus = await Permission.locationWhenInUse.request();
+      if (locStatus.isPermanentlyDenied) {
+        throw Exception('定位权限已被永久拒绝，请在系统设置中授予位置权限（Android 11 及以下扫描蓝牙必需）');
+      }
+      if (!locStatus.isGranted) {
+        throw Exception('Android 11 及以下扫描蓝牙需要位置权限，请先授权');
+      }
+      final serviceStatus = await Permission.locationWhenInUse.serviceStatus;
+      if (serviceStatus != ServiceStatus.enabled) {
+        throw Exception('请先开启系统定位开关（Android 11 及以下扫描蓝牙必需）');
+      }
     }
-    if (scanDenied || connDenied) {
-      throw Exception('请授予蓝牙扫描与连接权限后再试');
+
+    BluetoothAdapterState adapterState;
+    try {
+      adapterState = await FlutterBluePlus.adapterState
+          .firstWhere((s) => s != BluetoothAdapterState.unknown)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      adapterState = await FlutterBluePlus.adapterState.first;
     }
 
-    final adapterState = await FlutterBluePlus.adapterState.first;
-    if (adapterState != BluetoothAdapterState.on) {
+    if (adapterState == BluetoothAdapterState.off) {
       try {
         await FlutterBluePlus.turnOn();
       } catch (_) {
         throw Exception('手机蓝牙未开启，请先打开系统蓝牙');
       }
+    } else if (adapterState == BluetoothAdapterState.unavailable) {
+      throw Exception('当前设备不支持蓝牙 BLE');
     }
   }
 
@@ -293,11 +338,16 @@ class BleCh9141Transport implements PowerTransport {
         }
       });
 
+      var disconnectHandled = false;
       _connStateSub = device.connectionState.listen((state) {
         if (state == BluetoothConnectionState.disconnected &&
-            _connectedDevice != null) {
-          cleanupRefs();
-          onUnexpectedDisconnect();
+            !disconnectHandled &&
+            identical(_connectedDevice, device)) {
+          disconnectHandled = true;
+          unawaited(() async {
+            await cleanupRefs();
+            onUnexpectedDisconnect();
+          }());
         }
       });
 

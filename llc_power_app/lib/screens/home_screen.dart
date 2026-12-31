@@ -1,22 +1,25 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:prism_ui/icons/icons.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 import '../core/protocol.dart';
 import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
+import '../ui/app_glyphs.dart';
 import '../widgets/ble_device_sheet.dart';
 import '../widgets/motion_widgets.dart';
+import '../widgets/prism_components.dart';
 import '../widgets/update_dialog.dart';
 import 'calib_tab.dart';
 import 'dashboard_tab.dart';
 import 'debug_tab.dart';
 import 'settings_screen.dart';
 
-const String kAppVersion = 'v1.0.2 (Build 3)';
+const String kAppVersion = 'v1.0.3 (Build 4)';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -25,15 +28,39 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends ConsumerState<HomeScreen> {
+class _HomeScreenState extends ConsumerState<HomeScreen>
+    with WidgetsBindingObserver {
   int _tabIndex = 0;
+  final _barNotifier = ValueNotifier<int>(0);
+  final _loadingNotifier = ValueNotifier<bool>(false);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (ref.read(autoInitProvider)) {
       unawaited(_autoCheckUpdateOnLaunch());
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final connected = ref.read(connectionProvider).status.connected;
+      if (connected) {
+        unawaited(
+          ref.read(powerSessionProvider).queryTelemetry().catchError((_) {}),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _barNotifier.dispose();
+    _loadingNotifier.dispose();
+    super.dispose();
   }
 
   Future<void> _autoCheckUpdateOnLaunch() async {
@@ -43,7 +70,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         await ref.read(updateProvider.notifier).checkForUpdate(silent: true);
     if (!hasNew || !mounted) return;
 
-    // Never cover the emergency OFF button with a modal while output is active.
     if (ref.read(telemetryProvider).raw.isRunning) {
       final tag = ref.read(updateProvider).latestRelease?.tagName ?? '';
       showAppToast(context, '发现新版本 $tag，请关闭输出后在「设置」中更新');
@@ -94,7 +120,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       unawaited(ref.read(updateProvider.notifier).checkForUpdate(silent: true));
     }
 
-    await showDialog<void>(
+    await showPrismModal<void>(
       context: context,
       builder: (ctx) {
         return Consumer(
@@ -104,7 +130,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             final upd = ref.watch(updateProvider);
             final checkingUpd = upd.status == UpdateStatus.checking;
             final st = c.status;
-            final cs = Theme.of(context).colorScheme;
+            final cs = context.colorScheme;
+            final dark = cs.brightness == Brightness.dark;
             final platformLabel = Platform.isWindows
                 ? 'Windows Desktop'
                 : Platform.isAndroid
@@ -138,6 +165,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         style: (mono ? kMonoStyle : const TextStyle()).copyWith(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
                         ),
                       ),
                     ),
@@ -146,252 +174,240 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               );
             }
 
-            return AlertDialog(
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18)),
-              titlePadding: const EdgeInsets.fromLTRB(20, 18, 16, 8),
-              contentPadding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-              title: Row(
-                children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: cs.primaryContainer,
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: Icon(Icons.info_outline,
-                        size: 17, color: cs.onPrimaryContainer),
-                  ),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text(
-                      '软件与设备信息',
-                      style:
-                          TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ],
-              ),
-              content: SizedBox(
-                width: 360,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        '上位机软件',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
+            return SizedBox(
+              width: 372,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        PrismIconPlate(
+                          glyph: AppGlyphs.info,
                           color: cs.primary,
+                          size: 34,
+                          iconSize: 18,
+                          radius: 10,
                         ),
-                      ),
-                      const SizedBox(height: 4),
-                      infoRow('软件名称', 'LLC 数控电源控制台', mono: false),
-                      infoRow('软件版本', 'v${upd.currentVersion}'),
-                      infoRow('运行平台', platformLabel),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: upd.hasUpdate
-                              ? Colors.green.withValues(alpha: 0.1)
-                              : cs.surfaceContainerHighest
-                                  .withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: upd.hasUpdate
-                                ? Colors.green.withValues(alpha: 0.35)
-                                : cs.outlineVariant.withValues(alpha: 0.4),
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(
-                                  upd.hasUpdate
-                                      ? Icons.new_releases_outlined
-                                      : Icons.system_update_alt,
-                                  size: 16,
-                                  color: upd.hasUpdate
-                                      ? Colors.green.shade700
-                                      : cs.primary,
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    checkingUpd
-                                        ? '正在检查 GitHub 最新版本...'
-                                        : upd.hasUpdate &&
-                                                upd.latestRelease != null
-                                            ? '发现新版本 ${upd.latestRelease!.tagName}'
-                                            : upd.status == UpdateStatus.error
-                                                ? (upd.errorMessage ?? '检查失败')
-                                                : '已是最新版本 (GitHub)',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: upd.hasUpdate
-                                          ? Colors.green.shade700
-                                          : upd.status == UpdateStatus.error
-                                              ? Colors.red.shade600
-                                              : cs.onSurface,
-                                    ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                if (upd.hasUpdate)
-                                  FilledButton(
-                                    onPressed: () {
-                                      Navigator.of(ctx).pop();
-                                      showUpdateDialog(this.context);
-                                    },
-                                    style: FilledButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 10),
-                                      minimumSize: const Size(0, 28),
-                                    ),
-                                    child: const Text('立即更新',
-                                        style: TextStyle(fontSize: 11)),
-                                  )
-                                else
-                                  FilledButton.tonal(
-                                    onPressed: checkingUpd
-                                        ? null
-                                        : () => _manualCheckUpdate(ctx),
-                                    style: FilledButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 10),
-                                      minimumSize: const Size(0, 28),
-                                    ),
-                                    child: Text(
-                                      checkingUpd ? '检查中' : '检查更新',
-                                      style: const TextStyle(fontSize: 11),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            if (upd.hasUpdate && upd.latestRelease != null) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                upd.latestRelease!.changelog,
-                                maxLines: 4,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  height: 1.4,
-                                  color: cs.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 10),
-                        child: Divider(height: 1),
-                      ),
-                      Row(
-                        children: [
-                          Text(
-                            '下位机固件与硬件',
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            '软件与设备信息',
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 16,
                               fontWeight: FontWeight.bold,
-                              color: cs.primary,
+                              color: cs.onSurface,
                             ),
                           ),
-                          const Spacer(),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: st.connected
-                                  ? Colors.green.withValues(alpha: 0.14)
-                                  : cs.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              st.connected ? '已连接' : '未连接',
+                        ),
+                        PrismIconBtn(
+                          glyph: Glyphs.close,
+                          size: 30,
+                          iconSize: 15,
+                          tooltip: '关闭',
+                          onPressed: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      '上位机软件',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
+                        color: cs.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    infoRow('软件名称', 'LLC 数控电源控制台', mono: false),
+                    infoRow('软件版本', 'v${upd.currentVersion}'),
+                    infoRow('运行平台', platformLabel),
+                    const SizedBox(height: 10),
+                    PrismInsetBox(
+                      color: upd.hasUpdate
+                          ? AppAccents.success(dark)
+                              .withValues(alpha: dark ? 0.16 : 0.1)
+                          : null,
+                      borderColor: upd.hasUpdate
+                          ? AppAccents.success(dark).withValues(alpha: 0.35)
+                          : null,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              GlyphIcon(
+                                upd.hasUpdate
+                                    ? AppGlyphs.sparkles
+                                    : AppGlyphs.download,
+                                size: 16,
+                                color: upd.hasUpdate
+                                    ? AppAccents.success(dark)
+                                    : cs.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  checkingUpd
+                                      ? '正在检查最新版本...'
+                                      : upd.hasUpdate &&
+                                              upd.latestRelease != null
+                                          ? '发现新版本 ${upd.latestRelease!.tagName}'
+                                          : upd.status == UpdateStatus.error
+                                              ? (upd.errorMessage ?? '检查失败')
+                                              : '已是最新版本',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: upd.hasUpdate
+                                        ? AppAccents.success(dark)
+                                        : upd.status == UpdateStatus.error
+                                            ? AppAccents.danger(dark)
+                                            : cs.onSurface,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              if (upd.hasUpdate)
+                                PrismButton.success(
+                                  label: '立即更新',
+                                  height: 28,
+                                  fontSize: 11,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  onPressed: () {
+                                    Navigator.of(ctx).pop();
+                                    showUpdateDialog(this.context);
+                                  },
+                                )
+                              else
+                                PrismButton.tonal(
+                                  label: checkingUpd ? '检查中' : '检查更新',
+                                  height: 28,
+                                  fontSize: 11,
+                                  loading: checkingUpd,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  onPressed: checkingUpd
+                                      ? null
+                                      : () => _manualCheckUpdate(ctx),
+                                ),
+                            ],
+                          ),
+                          if (upd.hasUpdate && upd.latestRelease != null) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              upd.latestRelease!.changelog,
+                              maxLines: 4,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                color: st.connected
-                                    ? Colors.green.shade700
-                                    : cs.onSurfaceVariant,
+                                fontSize: 11,
+                                height: 1.4,
+                                color: cs.onSurfaceVariant,
                               ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      if (!st.connected)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Text(
-                            '当前未连接下位机，连接串口或 BLE 后可读取固件版本、协议版本与硬件诊断信息。',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurfaceVariant,
-                            ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: PrismDivider(),
+                    ),
+                    Row(
+                      children: [
+                        Text(
+                          '下位机固件与硬件',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            color: cs.primary,
                           ),
-                        )
-                      else ...[
-                        infoRow(
-                          '连接通道',
-                          '${st.mode == 'ble' ? 'BLE' : '串口'} · $connTarget',
                         ),
-                        if (st.mode == 'ble' && st.bleMtu != null)
-                          infoRow(
-                            'BLE MTU / 分片',
-                            '${st.bleMtu} B / ${st.bleTxChunk} B',
-                          ),
-                        infoRow('固件版本', _formatHexVer(info.fwVer)),
-                        infoRow('协议版本', _formatHexVer(info.protoVer)),
-                        infoRow(
-                          '输出量程',
-                          '${info.voutMinV.toStringAsFixed(2)} ~ ${info.voutMaxV.toStringAsFixed(2)} V / ${info.ioutMaxA.toStringAsFixed(2)} A',
+                        const Spacer(),
+                        PrismBadge(
+                          label: st.connected ? '已连接' : '未连接',
+                          color: st.connected
+                              ? AppAccents.success(dark)
+                              : cs.onSurfaceVariant,
                         ),
-                        infoRow(
-                          'DAC 回采',
-                          'CV ${info.dcvMv} mV · CC ${info.dccMv} mV',
-                        ),
-                        infoRow('电流零偏 (I0)', '${info.izero} LSB'),
                       ],
+                    ),
+                    const SizedBox(height: 6),
+                    if (!st.connected)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Text(
+                          '当前未连接下位机，连接串口或 BLE 后可读取固件版本、协议版本与硬件诊断信息。',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.4,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      )
+                    else ...[
+                      infoRow(
+                        '连接通道',
+                        '${st.mode == 'ble' ? 'BLE' : '串口'} · $connTarget',
+                      ),
+                      if (st.mode == 'ble' && st.bleMtu != null)
+                        infoRow(
+                          'BLE MTU / 分片',
+                          '${st.bleMtu} B / ${st.bleTxChunk} B',
+                        ),
+                      infoRow('固件版本', _formatHexVer(info.fwVer)),
+                      infoRow('协议版本', _formatHexVer(info.protoVer)),
+                      infoRow(
+                        '输出量程',
+                        '${info.voutMinV.toStringAsFixed(2)} ~ ${info.voutMaxV.toStringAsFixed(2)} V / ${info.ioutMaxA.toStringAsFixed(2)} A',
+                      ),
+                      infoRow(
+                        'DAC 回采',
+                        'CV ${info.dcvMv} mV · CC ${info.dccMv} mV',
+                      ),
+                      infoRow('电流零偏 (I0)', '${info.izero} LSB'),
                     ],
-                  ),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        if (st.connected) ...[
+                          PrismButton.ghost(
+                            label: '刷新设备信息',
+                            glyph: AppGlyphs.refresh,
+                            onPressed: () async {
+                              try {
+                                await ref
+                                    .read(powerSessionProvider)
+                                    .sysAction(kSysActGetInfo);
+                                if (ctx.mounted) {
+                                  showAppToast(ctx, '已刷新下位机信息');
+                                }
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  showAppToast(ctx, '$e', isError: true);
+                                }
+                              }
+                            },
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        PrismButton(
+                          label: '关闭',
+                          height: 36,
+                          onPressed: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-              actions: [
-                if (st.connected)
-                  TextButton.icon(
-                    onPressed: () async {
-                      try {
-                        await ref
-                            .read(powerSessionProvider)
-                            .sysAction(kSysActGetInfo);
-                        if (ctx.mounted) {
-                          showAppToast(ctx, '已刷新下位机信息');
-                        }
-                      } catch (e) {
-                        if (ctx.mounted) {
-                          showAppToast(ctx, '$e', isError: true);
-                        }
-                      }
-                    },
-                    icon: const Icon(Icons.refresh, size: 15),
-                    label: const Text('刷新设备信息'),
-                  ),
-                FilledButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('关闭'),
-                ),
-              ],
             );
           },
         );
@@ -429,8 +445,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         }
       } catch (e) {
         if (context.mounted) {
-          showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-              isError: true);
+          showAppToast(
+            context,
+            e.toString().replaceFirst('Exception: ', ''),
+            isError: true,
+          );
         }
       }
     } else {
@@ -445,23 +464,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         }
       } catch (e) {
         if (context.mounted) {
-          showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-              isError: true);
+          showAppToast(
+            context,
+            e.toString().replaceFirst('Exception: ', ''),
+            isError: true,
+          );
         }
       }
     }
   }
 
-  Widget _buildPages({required bool isDesktop}) {
-    // Keep all 3 tabs mounted to preserve user inputs/drafts,
-    // animate switches with smooth fade + directional slide,
-    // and pass isActive so hidden tabs do not subscribe to 4Hz rebuilds.
+  Widget _buildPages({required bool isDesktop, bool keyboardOpen = false}) {
     return AnimatedTabStack(
       index: _tabIndex,
       slideAxis: isDesktop ? Axis.vertical : Axis.horizontal,
       children: [
         DashboardTab(
           isActive: _tabIndex == 0,
+          keyboardOpen: keyboardOpen,
           onOpenCalib: () => setState(() => _tabIndex = 1),
         ),
         CalibTab(isActive: _tabIndex == 1),
@@ -473,492 +493,318 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final isDesktop = width >= 860;
-    return isDesktop ? _buildDesktopScaffold(context) : _buildMobileScaffold(context);
+    final isDesktop = width >= 1024;
+    return isDesktop
+        ? _buildDesktopShell(context)
+        : _buildMobileShell(context);
   }
 
-  // ======================== Desktop Layout (Windows / Tablet) ========================
-  Widget _buildDesktopScaffold(BuildContext context) {
-    final conn = ref.watch(connectionProvider);
+  // ======================== Desktop Layout (FlClash Sidebar + Floating Bar) ========================
+  Widget _buildDesktopShell(BuildContext context) {
     final settings = ref.watch(settingsProvider);
     final settingsNotifier = ref.read(settingsProvider.notifier);
-    final connNotifier = ref.read(connectionProvider.notifier);
-    final session = ref.read(powerSessionProvider);
-    final cs = Theme.of(context).colorScheme;
-    final status = conn.status;
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final windowWidth = MediaQuery.sizeOf(context).width;
+    final autoCollapse = windowWidth < 1180;
+    final expanded = settings.sidebarExpanded && !autoCollapse;
 
-    return Scaffold(
-      body: Row(
+    final sidebarDestinations = const [
+      SidebarDestination(glyph: AppGlyphs.dashboard, label: '监控台'),
+      SidebarDestination(glyph: AppGlyphs.calibrate, label: '校准'),
+      SidebarDestination(glyph: AppGlyphs.terminal, label: '调试'),
+    ];
+
+    return Surface(
+      color: SurfaceLevel.page.colorOf(cs),
+      child: Row(
         children: [
-          // Left M3 Navigation Rail (72px)
-          NavigationRail(
-            selectedIndex: _tabIndex,
-            onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-            labelType: NavigationRailLabelType.all,
-            leading: Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 12),
-              child: Tooltip(
-                message: 'LLC 数控电源控制台',
-                child: _AppLogoBadge(size: 44, radius: 12),
+          // Left FlClash Chrome Sidebar (prism_ui NavigationSidebar + brand & footer actions)
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 250),
+            curve: Easing.standard,
+            width: expanded ? 220 : 48,
+            child: Surface(
+              color: cs.chromeSurface,
+              shape: BorderDirectional(
+                end: BorderSide(
+                  color: cs.onSurface.withValues(alpha: dark ? 0.08 : 0.07),
+                  width: 0.7,
+                ),
               ),
-            ),
-            trailing: Expanded(
               child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHighest.withValues(alpha: 0.7),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Column(
-                      children: kSeedOptions.map((opt) {
-                        final active = settings.seedTheme == opt.seed;
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: InkWell(
-                            onTap: () => settingsNotifier.setSeedTheme(opt.seed),
-                            borderRadius: BorderRadius.circular(999),
-                            child: Tooltip(
-                              message: '动态配色：${opt.title}',
-                              child: Container(
-                                width: 16,
-                                height: 16,
-                                decoration: BoxDecoration(
-                                  color: opt.color,
-                                  shape: BoxShape.circle,
-                                  border: active
-                                      ? Border.all(
-                                          color: cs.onSurface, width: 2)
-                                      : null,
+                  // Brand badge aligned to sidebar width
+                  LayoutBuilder(
+                    builder: (_, box) {
+                      final wide = box.maxWidth >= 140;
+                      return Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          wide ? 14 : 9,
+                          12,
+                          wide ? 12 : 9,
+                          4,
+                        ),
+                        child: Row(
+                          mainAxisAlignment: wide
+                              ? MainAxisAlignment.start
+                              : MainAxisAlignment.center,
+                          children: [
+                            const AppLogoBadge(size: 30, radius: 9),
+                            if (wide) ...[
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      'LLC 电源台',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                        color: cs.onSurface,
+                                        height: 1.15,
+                                      ),
+                                    ),
+                                    Text(
+                                      'v1.0.3',
+                                      maxLines: 1,
+                                      style: kMonoStyle.copyWith(
+                                        fontSize: 10,
+                                        color: cs.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  IconButton.filledTonal(
-                    tooltip: '读数滤波：${switch (settings.displayFilterMode) {
-                      DisplayFilterMode.off => '原始（关）',
-                      DisplayFilterMode.balanced => '标准平滑',
-                      DisplayFilterMode.steady => '强稳（推荐）',
-                    }}（点击切换）',
-                    onPressed: () {
-                      final next = switch (settings.displayFilterMode) {
-                        DisplayFilterMode.steady => DisplayFilterMode.balanced,
-                        DisplayFilterMode.balanced => DisplayFilterMode.off,
-                        DisplayFilterMode.off => DisplayFilterMode.steady,
-                      };
-                      settingsNotifier.setDisplayFilterMode(next);
-                      final label = switch (next) {
-                        DisplayFilterMode.off => '原始（关闭滤波）',
-                        DisplayFilterMode.balanced => '标准平滑',
-                        DisplayFilterMode.steady => '强稳滤波',
-                      };
-                      showAppToast(context, '读数显示滤波已切换：$label');
+                            ],
+                          ],
+                        ),
+                      );
                     },
-                    icon: Icon(
-                      settings.displayFilterMode == DisplayFilterMode.off
-                          ? Icons.blur_off
-                          : Icons.tune,
-                      size: 18,
-                      color: settings.displayFilterMode != DisplayFilterMode.off
-                          ? cs.primary
-                          : null,
+                  ),
+
+                  // Native prism_ui NavigationSidebar with stretchy indicator
+                  Expanded(
+                    child: NavigationSidebar(
+                      destinations: sidebarDestinations,
+                      selectedIndex: _tabIndex,
+                      expanded: expanded,
+                      onSelected: (idx) => setState(() => _tabIndex = idx),
+                      onToggle: () {
+                        if (autoCollapse) {
+                          showAppToast(context, '窗口宽度 ≥ 1180px 时可展开侧边栏');
+                          return;
+                        }
+                        settingsNotifier.setSidebarExpanded(!expanded);
+                      },
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  IconButton.filledTonal(
-                    tooltip: settings.darkMode ? '切换到浅色模式' : '切换到深色模式',
-                    onPressed: settingsNotifier.toggleDarkMode,
-                    icon: Icon(
-                        settings.darkMode ? Icons.light_mode : Icons.dark_mode,
-                        size: 18),
-                  ),
-                  const SizedBox(height: 8),
-                  IconButton.filledTonal(
-                    tooltip: '设置',
-                    onPressed: () => _openSettings(context),
-                    icon: const Icon(Icons.settings_outlined, size: 18),
-                  ),
-                  const SizedBox(height: 8),
-                  Consumer(
-                    builder: (_, updateRef, _) {
-                      final upd = updateRef.watch(updateProvider);
-                      final checking = upd.status == UpdateStatus.checking;
-                      return IconButton.filledTonal(
-                        tooltip: upd.hasUpdate && upd.latestRelease != null
-                            ? '发现新版本 ${upd.latestRelease!.tagName}（点击更新）'
-                            : '检查更新（当前 v${upd.currentVersion}）',
-                        onPressed:
-                            checking ? null : () => _manualCheckUpdate(context),
-                        icon: Stack(
-                          clipBehavior: Clip.none,
+
+                  // Bottom FlClash quick utility footer
+                  LayoutBuilder(
+                    builder: (_, box) {
+                      final wide = box.maxWidth >= 165;
+                      return Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          wide ? 12 : 6,
+                          8,
+                          wide ? 12 : 6,
+                          12,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            checking
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                            if (wide)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: DecoratedBox(
+                                  decoration: ShapeDecoration(
+                                    color: cs.onSurface.withValues(
+                                      alpha: dark ? 0.06 : 0.05,
                                     ),
-                                  )
-                                : const Icon(Icons.system_update_alt, size: 18),
-                            if (upd.hasUpdate)
-                              Positioned(
-                                right: -2,
-                                top: -2,
-                                child: Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: const BoxDecoration(
-                                    color: Color(0xFF10B981),
-                                    shape: BoxShape.circle,
+                                    shape: AppShape.full,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 7,
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        for (final opt in kSeedOptions)
+                                          Tooltip(
+                                            message: '配色：${opt.title}',
+                                            child: PressRegion(
+                                              onTap: () => settingsNotifier
+                                                  .setSeedTheme(opt.seed),
+                                              shape: AppShape.circle,
+                                              child: AnimatedContainer(
+                                                duration: const Duration(
+                                                  milliseconds: 160,
+                                                ),
+                                                width: 18,
+                                                height: 18,
+                                                decoration: BoxDecoration(
+                                                  color: opt.color,
+                                                  shape: BoxShape.circle,
+                                                  border: settings.seedTheme ==
+                                                          opt.seed
+                                                      ? Border.all(
+                                                          color: cs.onSurface,
+                                                          width: 2.2,
+                                                        )
+                                                      : null,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
+                              ),
+                            if (wide)
+                              Consumer(
+                                builder: (_, updateRef, _) {
+                                  final upd = updateRef.watch(updateProvider);
+                                  final checking =
+                                      upd.status == UpdateStatus.checking;
+                                  return Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      PrismIconBtn(
+                                        glyph: AppGlyphs.filter,
+                                        tonal: true,
+                                        selected: settings.displayFilterMode !=
+                                            DisplayFilterMode.off,
+                                        tooltip: '切换读数滤波',
+                                        onPressed: _cycleFilter,
+                                      ),
+                                      PrismIconBtn(
+                                        glyph: settings.darkMode
+                                            ? AppGlyphs.sun
+                                            : AppGlyphs.moon,
+                                        tonal: true,
+                                        tooltip: settings.darkMode
+                                            ? '切换到浅色模式'
+                                            : '切换到深色模式',
+                                        onPressed:
+                                            settingsNotifier.toggleDarkMode,
+                                      ),
+                                      PrismIconBtn(
+                                        glyph: AppGlyphs.download,
+                                        tonal: true,
+                                        showDot: upd.hasUpdate,
+                                        tooltip: upd.hasUpdate &&
+                                                upd.latestRelease != null
+                                            ? '发现新版本 ${upd.latestRelease!.tagName}'
+                                            : '检查更新（当前 v${upd.currentVersion}）',
+                                        onPressed: checking
+                                            ? null
+                                            : () => _manualCheckUpdate(context),
+                                      ),
+                                      PrismIconBtn(
+                                        glyph: AppGlyphs.settings,
+                                        tonal: true,
+                                        tooltip: '设置',
+                                        onPressed: () => _openSettings(context),
+                                      ),
+                                    ],
+                                  );
+                                },
+                              )
+                            else
+                              Consumer(
+                                builder: (_, updateRef, _) {
+                                  final upd = updateRef.watch(updateProvider);
+                                  final checking =
+                                      upd.status == UpdateStatus.checking;
+                                  return Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      PrismIconBtn(
+                                        glyph: settings.darkMode
+                                            ? AppGlyphs.sun
+                                            : AppGlyphs.moon,
+                                        tonal: true,
+                                        size: 34,
+                                        tooltip:
+                                            settings.darkMode ? '浅色模式' : '深色模式',
+                                        onPressed:
+                                            settingsNotifier.toggleDarkMode,
+                                      ),
+                                      const SizedBox(height: 6),
+                                      PrismIconBtn(
+                                        glyph: AppGlyphs.download,
+                                        tonal: true,
+                                        size: 34,
+                                        showDot: upd.hasUpdate,
+                                        tooltip: '检查更新',
+                                        onPressed: checking
+                                            ? null
+                                            : () => _manualCheckUpdate(context),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      PrismIconBtn(
+                                        glyph: AppGlyphs.settings,
+                                        tonal: true,
+                                        size: 34,
+                                        tooltip: '设置',
+                                        onPressed: () => _openSettings(context),
+                                      ),
+                                    ],
+                                  );
+                                },
                               ),
                           ],
                         ),
                       );
                     },
                   ),
-                  const SizedBox(height: 12),
                 ],
               ),
             ),
-            destinations: const [
-              NavigationRailDestination(
-                icon: Icon(Icons.dashboard_outlined),
-                selectedIcon: Icon(Icons.dashboard),
-                label: Text('监控台'),
-              ),
-              NavigationRailDestination(
-                icon: Icon(Icons.build_outlined),
-                selectedIcon: Icon(Icons.build),
-                label: Text('校准'),
-              ),
-              NavigationRailDestination(
-                icon: Icon(Icons.terminal_outlined),
-                selectedIcon: Icon(Icons.terminal),
-                label: Text('调试'),
-              ),
-            ],
           ),
-          VerticalDivider(
-              width: 1, color: cs.outlineVariant.withValues(alpha: 0.4)),
 
           // Right Main Workspace
           Expanded(
-            child: Column(
-              children: [
-                // Top Bar
-                Container(
-                  height: 58,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(
-                    children: [
-                      Text.rich(
-                        TextSpan(
-                          children: [
-                            TextSpan(
-                              text: 'LLC ',
-                              style: kDisplayNumStyle.copyWith(
-                                  fontSize: 16, fontWeight: FontWeight.bold),
-                            ),
-                            const TextSpan(
-                              text: '数控电源控制台',
-                              style: TextStyle(
-                                  fontSize: 15, fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: conn.connecting
-                              ? Colors.amber.withValues(alpha: 0.18)
-                              : status.connected
-                                  ? Colors.green.withValues(alpha: 0.14)
-                                  : cs.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            PulseStatusDot(
-                              size: 7,
-                              pulse: conn.connecting,
-                              color: conn.connecting
-                                  ? Colors.amber.shade700
-                                  : status.connected
-                                      ? Colors.green
-                                      : cs.outline,
-                            ),
-                            const SizedBox(width: 4),
-                            AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 180),
-                              child: Text(
-                                conn.connecting
-                                    ? '连接中...'
-                                    : status.connected
-                                        ? status.target
-                                        : '未连接',
-                                key: ValueKey(conn.connecting
-                                    ? 'connecting'
-                                    : status.connected
-                                        ? status.target
-                                        : 'idle'),
-                                style: kMonoStyle.copyWith(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: conn.connecting
-                                      ? Colors.amber.shade800
-                                      : status.connected
-                                          ? Colors.green.shade700
-                                          : cs.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (status.connected &&
-                          status.mode == 'ble' &&
-                          status.bleMtu != null) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: cs.primaryContainer,
-                            borderRadius: BorderRadius.circular(999),
+            child: PrismScaffold(
+              bar: ScaffoldBar(
+                isCompact: false,
+                listenable: _barNotifier,
+                loading: _loadingNotifier,
+                builder: (barCtx) => _buildDesktopTopBar(barCtx),
+              ),
+              body: AppBarClearance(
+                child: Column(
+                  children: [
+                    Consumer(
+                      builder: (_, ref, _) {
+                        final (connecting, scanning) = ref.watch(
+                          connectionProvider.select(
+                            (c) => (c.connecting, c.scanning),
                           ),
-                          child: Text(
-                            'MTU ${status.bleMtu} (${status.bleTxChunk}B)',
-                            style: kMonoStyle.copyWith(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: cs.onPrimaryContainer,
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(width: 16),
-
-                      // Unified Pill Connection Bar
-                      Expanded(
-                        child: Container(
-                          height: 40,
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          decoration: BoxDecoration(
-                            color: cs.surface,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                                color:
-                                    cs.outlineVariant.withValues(alpha: 0.4)),
-                          ),
-                          child: Row(
-                            children: [
-                              if (conn.isSerialSupported) ...[
-                                SegmentedButton<String>(
-                                  showSelectedIcon: false,
-                                  style: const ButtonStyle(
-                                    visualDensity: VisualDensity.compact,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                  ),
-                                  segments: const [
-                                    ButtonSegment(
-                                      value: 'serial',
-                                      label: Text('串口',
-                                          style: TextStyle(fontSize: 11)),
-                                      icon: Icon(Icons.usb, size: 14),
-                                    ),
-                                    ButtonSegment(
-                                      value: 'ble',
-                                      label: Text('BLE',
-                                          style: TextStyle(fontSize: 11)),
-                                      icon: Icon(Icons.bluetooth, size: 14),
-                                    ),
-                                  ],
-                                  selected: {conn.transportMode},
-                                  onSelectionChanged: (s) =>
-                                      connNotifier.setTransportMode(s.first),
-                                ),
-                                const SizedBox(width: 8),
-                              ],
-                              Expanded(
-                                child: conn.transportMode == 'serial' &&
-                                        conn.isSerialSupported
-                                    ? DropdownButtonHideUnderline(
-                                        child: DropdownButton<String>(
-                                          isExpanded: true,
-                                          isDense: true,
-                                          value: conn.serialPorts.any((p) =>
-                                                  p.device ==
-                                                  conn.selectedSerialPort)
-                                              ? conn.selectedSerialPort
-                                              : null,
-                                          hint: const Text('未检测到串口',
-                                              style: TextStyle(fontSize: 12)),
-                                          items: conn.serialPorts
-                                              .map((p) => DropdownMenuItem(
-                                                    value: p.device,
-                                                    child: Text(p.label,
-                                                        style: const TextStyle(
-                                                            fontSize: 12),
-                                                        overflow: TextOverflow
-                                                            .ellipsis),
-                                                  ))
-                                              .toList(),
-                                          onChanged: status.connected
-                                              ? null
-                                              : (v) {
-                                                  if (v != null) {
-                                                    connNotifier
-                                                        .selectSerialPort(v);
-                                                  }
-                                                },
-                                        ),
-                                      )
-                                    : InkWell(
-                                        onTap: () =>
-                                            showBleDeviceSheet(context),
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 8, vertical: 6),
-                                          child: Row(
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  status.connected &&
-                                                          status.mode == 'ble'
-                                                      ? '${status.targetName} [${status.target}]'
-                                                      : (conn.selectedBleAddress
-                                                              .isNotEmpty
-                                                          ? conn
-                                                              .selectedBleAddress
-                                                          : '点击展开 BLE 设备列表与广播数据'),
-                                                  style: const TextStyle(
-                                                      fontSize: 12),
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                              const Icon(
-                                                  Icons.keyboard_arrow_down,
-                                                  size: 16),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                              ),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                tooltip: conn.transportMode == 'serial'
-                                    ? '刷新串口'
-                                    : '扫描 BLE 设备',
-                                onPressed: (status.connected || conn.scanning)
-                                    ? null
-                                    : () async {
-                                        if (conn.transportMode == 'serial') {
-                                          final list = await connNotifier
-                                              .refreshSerialPorts();
-                                          if (context.mounted) {
-                                            showAppToast(
-                                                context, '发现 ${list.length} 个串口');
-                                          }
-                                        } else {
-                                          await showBleDeviceSheet(context);
-                                        }
-                                      },
-                                icon: const Icon(Icons.refresh, size: 16),
-                              ),
-                              if (status.connected)
-                                ShadButton.destructive(
-                                  size: ShadButtonSize.sm,
-                                  height: 32,
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12),
-                                  enabled: !conn.connecting,
-                                  onPressed: () => _toggleConnect(context),
-                                  leading:
-                                      const Icon(LucideIcons.unlink, size: 14),
-                                  child: const Text('断开',
-                                      style: TextStyle(fontSize: 12)),
-                                )
-                              else
-                                ShadButton(
-                                  size: ShadButtonSize.sm,
-                                  height: 32,
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12),
-                                  enabled: !conn.connecting,
-                                  onPressed: () => _toggleConnect(context),
-                                  leading: conn.connecting
-                                      ? const SizedBox(
-                                          width: 13,
-                                          height: 13,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : const Icon(LucideIcons.link, size: 14),
-                                  child: Text(
-                                    conn.connecting ? '连接中...' : '连接',
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(width: 8),
-                      ShadButton.outline(
-                        size: ShadButtonSize.sm,
-                        height: 34,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        enabled: status.connected,
-                        onPressed: () =>
-                            session.queryTelemetry().catchError((e) {
-                              if (context.mounted) {
-                                showAppToast(context, '$e', isError: true);
-                              }
-                            }),
-                        leading: const Icon(LucideIcons.refreshCw, size: 13),
-                        child:
-                            const Text('查遥测', style: TextStyle(fontSize: 12)),
-                      ),
-                      const SizedBox(width: 6),
-                      Tooltip(
-                        message: '软件与固件版本信息',
-                        child: ShadIconButton.outline(
-                          width: 34,
-                          height: 34,
-                          onPressed: () => _showSystemInfoDialog(context),
-                          icon: const Icon(LucideIcons.info, size: 15),
-                        ),
-                      ),
-                    ],
-                  ),
+                        );
+                        return ConnectingProgressBar(
+                          active: connecting || scanning,
+                          color: connecting
+                              ? AppAccents.warning(dark)
+                              : cs.primary,
+                        );
+                      },
+                    ),
+                    Expanded(child: _buildPages(isDesktop: true)),
+                  ],
                 ),
-                ConnectingProgressBar(
-                  active: conn.connecting || conn.scanning,
-                  color: conn.connecting ? Colors.amber.shade700 : cs.primary,
-                ),
-                Expanded(child: _buildPages(isDesktop: true)),
-              ],
+              ),
             ),
           ),
         ],
@@ -966,133 +812,514 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
-  // ======================== Mobile Layout (Android Phone) ========================
-  Widget _buildMobileScaffold(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+  void _cycleFilter() {
+    final settings = ref.read(settingsProvider);
+    final next = switch (settings.displayFilterMode) {
+      DisplayFilterMode.steady => DisplayFilterMode.balanced,
+      DisplayFilterMode.balanced => DisplayFilterMode.off,
+      DisplayFilterMode.off => DisplayFilterMode.steady,
+    };
+    ref.read(settingsProvider.notifier).setDisplayFilterMode(next);
+    final label = switch (next) {
+      DisplayFilterMode.off => '原始（关闭滤波）',
+      DisplayFilterMode.balanced => '标准平滑',
+      DisplayFilterMode.steady => '强稳滤波',
+    };
+    showAppToast(context, '读数显示滤波已切换：$label');
+  }
 
-    return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 50,
-        titleSpacing: 12,
-        title: Row(
+  Widget _buildDesktopTopBar(BuildContext context) {
+    final conn = ref.watch(connectionProvider);
+    final connNotifier = ref.read(connectionProvider.notifier);
+    final session = ref.read(powerSessionProvider);
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final status = conn.status;
+
+    final statusColor = conn.connecting
+        ? AppAccents.warning(dark)
+        : status.connected
+            ? AppAccents.success(dark)
+            : cs.outline;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final tightTopBar = constraints.maxWidth < 980;
+          return SizedBox(
+            height: 46,
+            child: Row(
+              children: [
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: 'LLC ',
+                        style: kDisplayNumStyle.copyWith(
+                          fontSize: 22,
+                          height: 1.0,
+                          color: cs.primary,
+                        ),
+                      ),
+                      TextSpan(
+                        text: tightTopBar ? '电源台' : '数控电源控制台',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  flex: 0,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: tightTopBar ? 110 : 180,
+                    ),
+                    child: PrismBadge(
+                      label: conn.connecting
+                          ? '连接中...'
+                          : status.connected
+                              ? (status.targetName.isNotEmpty &&
+                                      status.targetName.toLowerCase() !=
+                                          'unknown'
+                                  ? status.targetName
+                                  : status.target)
+                              : '未连接',
+                      color: statusColor,
+                      mono: status.connected,
+                      leading: PulseStatusDot(
+                        size: 6,
+                        pulse: conn.connecting,
+                        color: statusColor,
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                    ),
+                  ),
+                ),
+                if (!tightTopBar &&
+                    status.connected &&
+                    status.mode == 'ble' &&
+                    status.bleMtu != null) ...[
+                  const SizedBox(width: 6),
+                  PrismBadge(
+                    label: 'MTU ${status.bleMtu} (${status.bleTxChunk}B)',
+                    color: cs.primary,
+                    mono: true,
+                  ),
+                ],
+                SizedBox(width: tightTopBar ? 10 : 14),
+
+            // Unified FlClash Liquid Pill Connection Bar
+            Expanded(
+              child: DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: SurfaceLevel.card
+                      .colorOf(cs)
+                      .withValues(alpha: dark ? 0.92 : 0.95),
+                  shape: AppShape.full.copyWith(
+                    side: BorderSide(
+                      color: cs.onSurface.withValues(alpha: dark ? 0.1 : 0.08),
+                      width: 0.8,
+                    ),
+                  ),
+                ),
+                child: SizedBox(
+                  height: 42,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    child: Row(
+                      children: [
+                        if (conn.isSerialSupported) ...[
+                          SizedBox(
+                            width: 120,
+                            child: PrismSegmentBar<String>(
+                              height: 32,
+                              fontSize: 11,
+                              segments: const [
+                                ('serial', '串口'),
+                                ('ble', 'BLE'),
+                              ],
+                              value: conn.transportMode,
+                              onChanged: (v) =>
+                                  connNotifier.setTransportMode(v),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        Expanded(
+                          child: conn.transportMode == 'serial' &&
+                                  conn.isSerialSupported
+                              ? PrismDropdown<String>(
+                                  height: 32,
+                                  radius: AppCorner.full,
+                                  fillColor: Colors.transparent,
+                                  placeholder: '未检测到串口',
+                                  enabled: !status.connected,
+                                  value: conn.serialPorts.any(
+                                    (p) => p.device == conn.selectedSerialPort,
+                                  )
+                                      ? conn.selectedSerialPort
+                                      : null,
+                                  items: [
+                                    for (final p in conn.serialPorts)
+                                      (p.device, p.label, null),
+                                  ],
+                                  onChanged: (v) =>
+                                      connNotifier.selectSerialPort(v),
+                                )
+                              : PressRegion(
+                                  onTap: () => showBleDeviceSheet(context),
+                                  shape: AppShape.full,
+                                  overlay: PressRegion.hoverOverlay,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        GlyphIcon(
+                                          AppGlyphs.bluetooth,
+                                          size: 14,
+                                          color: cs.primary,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            status.connected &&
+                                                    status.mode == 'ble'
+                                                ? '${status.targetName} [${status.target}]'
+                                                : (conn.selectedBleAddress
+                                                        .isNotEmpty
+                                                    ? conn.selectedBleAddress
+                                                    : '点击展开 BLE 设备列表与广播数据'),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: cs.onSurface,
+                                            ),
+                                          ),
+                                        ),
+                                        GlyphIcon(
+                                          Glyphs.chevronDown,
+                                          size: 14,
+                                          color: cs.onSurfaceVariant,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                        ),
+                        const SizedBox(width: 4),
+                        PrismIconBtn(
+                          glyph: AppGlyphs.refresh,
+                          size: 32,
+                          iconSize: 15,
+                          tooltip: conn.transportMode == 'serial'
+                              ? '刷新串口'
+                              : '扫描 BLE 设备',
+                          onPressed: (status.connected || conn.scanning)
+                              ? null
+                              : () async {
+                                  if (conn.transportMode == 'serial') {
+                                    final list = await connNotifier
+                                        .refreshSerialPorts();
+                                    if (context.mounted) {
+                                      showAppToast(
+                                        context,
+                                        '发现 ${list.length} 个串口',
+                                      );
+                                    }
+                                  } else {
+                                    await showBleDeviceSheet(context);
+                                  }
+                                },
+                        ),
+                        const SizedBox(width: 4),
+                        if (status.connected)
+                          PrismButton.destructive(
+                            label: '断开',
+                            glyph: AppGlyphs.unlink,
+                            height: 32,
+                            onPressed: conn.connecting
+                                ? null
+                                : () => _toggleConnect(context),
+                          )
+                        else
+                          PrismButton(
+                            label: conn.connecting ? '连接中...' : '连接',
+                            glyph: AppGlyphs.link,
+                            loading: conn.connecting,
+                            height: 32,
+                            onPressed: conn.connecting
+                                ? null
+                                : () => _toggleConnect(context),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+            const SizedBox(width: 8),
+            PrismButton.outline(
+              label: '查遥测',
+              glyph: AppGlyphs.refresh,
+              height: 36,
+              onPressed: status.connected
+                  ? () => session.queryTelemetry().catchError((e) {
+                        if (context.mounted) {
+                          showAppToast(context, '$e', isError: true);
+                        }
+                      })
+                  : null,
+            ),
+            const SizedBox(width: 6),
+            PrismIconBtn(
+              glyph: AppGlyphs.info,
+              outline: true,
+              size: 36,
+              iconSize: 16,
+              tooltip: '软件与固件版本信息',
+              onPressed: () => _showSystemInfoDialog(context),
+            ),
+          ],
+        ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ======================== Mobile Layout (FlClash Floating Liquid-Glass Dock) ========================
+  Widget _buildMobileShell(BuildContext context) {
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final dockInset = NavigationDock.insetOf(context);
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 100;
+
+    return PopScope(
+      canPop: _tabIndex == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _tabIndex != 0) {
+          setState(() => _tabIndex = 0);
+        }
+      },
+      child: Surface(
+        color: SurfaceLevel.page.colorOf(cs),
+        child: Stack(
           children: [
-            const _AppLogoBadge(size: 30, radius: 8),
+            Positioned.fill(
+              child: PrismScaffold(
+                bar: ScaffoldBar(
+                  isCompact: false,
+                  listenable: _barNotifier,
+                  loading: _loadingNotifier,
+                  builder: (barCtx) => _buildMobileTopBar(barCtx),
+                ),
+                body: AppBarClearance(
+                  child: BottomInsetScope(
+                    inset: keyboardOpen ? 0 : dockInset,
+                    child: Column(
+                      children: [
+                        Consumer(
+                          builder: (_, ref, _) {
+                            final (connecting, scanning) = ref.watch(
+                              connectionProvider.select(
+                                (c) => (c.connecting, c.scanning),
+                              ),
+                            );
+                            return ConnectingProgressBar(
+                              active: connecting || scanning,
+                              color: connecting
+                                  ? AppAccents.warning(dark)
+                                  : cs.primary,
+                            );
+                          },
+                        ),
+                        Expanded(
+                          child: _buildPages(
+                            isDesktop: false,
+                            keyboardOpen: keyboardOpen,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+            // Hide floating NavigationDock while the soft keyboard is up so
+            // text fields keep full viewport height.
+            if (!keyboardOpen)
+              PositionedDirectional(
+                start: 0,
+                end: 0,
+                bottom: 0,
+                child: NavigationDock(
+                  destinations: const [
+                    NavigationDockDestination(
+                      glyph: AppGlyphs.dashboard,
+                      label: '监控台',
+                    ),
+                    NavigationDockDestination(
+                      glyph: AppGlyphs.calibrate,
+                      label: '校准',
+                    ),
+                    NavigationDockDestination(
+                      glyph: AppGlyphs.terminal,
+                      label: '调试',
+                    ),
+                  ],
+                  selectedIndex: _tabIndex,
+                  onSelected: (idx) => setState(() => _tabIndex = idx),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileTopBar(BuildContext context) {
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 10, 8),
+      child: SizedBox(
+        height: 44,
+        child: Row(
+          children: [
+            const AppLogoBadge(size: 30, radius: 9),
             const SizedBox(width: 8),
             Expanded(
               child: Consumer(
                 builder: (context, ref, _) {
                   final (status, connecting, selectedAddr) = ref.watch(
                     connectionProvider.select(
-                        (c) => (c.status, c.connecting, c.selectedBleAddress)),
+                      (c) => (c.status, c.connecting, c.selectedBleAddress),
+                    ),
                   );
-                  final dark = Theme.of(context).brightness == Brightness.dark;
-                  final okColor =
-                      dark ? const Color(0xFF4ADE80) : Colors.green.shade700;
+                  final okColor = AppAccents.success(dark);
+                  final warnColor = AppAccents.warning(dark);
                   final hasRealName = status.targetName.isNotEmpty &&
                       status.targetName.toLowerCase() != 'unknown';
                   final devLabel =
                       hasRealName ? status.targetName : status.target;
+
                   return Row(
                     children: [
                       Expanded(
-                        child: InkWell(
+                        child: PressRegion(
                           onTap: () => showBleDeviceSheet(context),
-                          borderRadius: BorderRadius.circular(999),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
-                            height: 32,
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            decoration: BoxDecoration(
-                              color: connecting
-                                  ? Colors.amber
-                                      .withValues(alpha: dark ? 0.2 : 0.14)
-                                  : status.connected
-                                      ? Colors.green
-                                          .withValues(alpha: dark ? 0.18 : 0.13)
-                                      : cs.surfaceContainerHighest
-                                          .withValues(alpha: 0.8),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: connecting
-                                    ? Colors.amber.shade700
-                                        .withValues(alpha: 0.5)
-                                    : status.connected
-                                        ? okColor.withValues(alpha: 0.4)
-                                        : cs.outlineVariant
-                                            .withValues(alpha: 0.45),
-                                width: 0.8,
+                          shape: AppShape.full,
+                          fill: connecting
+                              ? warnColor.withValues(alpha: dark ? 0.2 : 0.14)
+                              : status.connected
+                                  ? okColor.withValues(
+                                      alpha: dark ? 0.18 : 0.12,
+                                    )
+                                  : cs.surfaceContainerHighest
+                                      .withValues(alpha: dark ? 0.72 : 0.85),
+                          overlay: PressRegion.pressOverlay,
+                          child: DecoratedBox(
+                            decoration: ShapeDecoration(
+                              shape: AppShape.full.copyWith(
+                                side: BorderSide(
+                                  color: connecting
+                                      ? warnColor.withValues(alpha: 0.45)
+                                      : status.connected
+                                          ? okColor.withValues(alpha: 0.4)
+                                          : cs.onSurface
+                                              .withValues(alpha: 0.08),
+                                  width: 0.8,
+                                ),
                               ),
                             ),
-                            child: Row(
-                              children: [
-                                AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 180),
-                                  child: connecting
-                                      ? SizedBox(
-                                          key: const ValueKey('spinner'),
-                                          width: 13,
-                                          height: 13,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: Colors.amber.shade700,
-                                          ),
-                                        )
-                                      : Icon(
-                                          status.connected
-                                              ? Icons.bluetooth_connected
-                                              : Icons.bluetooth_searching,
-                                          key: ValueKey(status.connected),
-                                          size: 14,
-                                          color: status.connected
-                                              ? okColor
-                                              : cs.primary,
+                            child: SizedBox(
+                              height: 34,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                child: Row(
+                                  children: [
+                                    if (connecting)
+                                      const ActivityIndicator(size: 13)
+                                    else
+                                      GlyphIcon(
+                                        AppGlyphs.bluetooth,
+                                        size: 14,
+                                        color: status.connected
+                                            ? okColor
+                                            : cs.primary,
+                                      ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        connecting
+                                            ? '正在连接设备...'
+                                            : status.connected
+                                                ? devLabel
+                                                : (selectedAddr.isNotEmpty
+                                                    ? selectedAddr
+                                                    : '选择 BLE 设备'),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: connecting
+                                              ? warnColor
+                                              : status.connected
+                                                  ? okColor
+                                                  : cs.onSurface,
                                         ),
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    connecting
-                                        ? '正在连接设备...'
-                                        : status.connected
-                                            ? devLabel
-                                            : '选择 BLE 设备',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: connecting
-                                          ? Colors.amber.shade800
-                                          : status.connected
-                                              ? okColor
-                                              : cs.onSurface,
+                                      ),
                                     ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                if (status.connected &&
-                                    status.bleMtu != null) ...[
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    '${status.bleMtu}',
-                                    style: kMonoStyle.copyWith(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold,
-                                      color: okColor,
+                                    if (status.connected &&
+                                        status.bleMtu != null) ...[
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '${status.bleMtu}',
+                                        style: kMonoStyle.copyWith(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: okColor,
+                                        ),
+                                      ),
+                                    ],
+                                    const SizedBox(width: 2),
+                                    GlyphIcon(
+                                      Glyphs.chevronDown,
+                                      size: 14,
+                                      color: cs.onSurfaceVariant,
                                     ),
-                                  ),
-                                ],
-                                const SizedBox(width: 2),
-                                Icon(Icons.keyboard_arrow_down,
-                                    size: 16, color: cs.onSurfaceVariant),
-                              ],
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
                       const SizedBox(width: 6),
                       if (status.connected)
-                        ShadButton.destructive(
-                          size: ShadButtonSize.sm,
-                          height: 30,
+                        PrismButton.destructive(
+                          label: '断开',
+                          height: 32,
+                          fontSize: 11,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           onPressed: connecting
                               ? null
@@ -1104,202 +1331,102 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     showAppToast(context, '连接已断开');
                                   }
                                 },
-                          child:
-                              const Text('断开', style: TextStyle(fontSize: 11)),
                         )
                       else
-                        ShadButton(
-                          size: ShadButtonSize.sm,
-                          height: 30,
+                        PrismButton(
+                          label: connecting ? '连接中' : '连接',
+                          height: 32,
+                          fontSize: 11,
+                          loading: connecting,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
-                          enabled: !connecting,
-                          onPressed: () async {
-                            if (selectedAddr.isEmpty) {
-                              await showBleDeviceSheet(context);
-                              return;
-                            }
-                            try {
-                              await ref
-                                  .read(connectionProvider.notifier)
-                                  .connectBle(selectedAddr);
-                              if (context.mounted) {
-                                final st =
-                                    ref.read(connectionProvider).status;
-                                final lbl = (st.targetName.isNotEmpty &&
-                                        st.targetName.toLowerCase() !=
-                                            'unknown')
-                                    ? st.targetName
-                                    : selectedAddr;
-                                showAppToast(context, '已连接 $lbl');
-                              }
-                            } catch (e) {
-                              if (context.mounted) {
-                                showAppToast(
-                                  context,
-                                  e.toString().replaceFirst('Exception: ', ''),
-                                  isError: true,
-                                );
-                              }
-                            }
-                          },
-                          child: Text(connecting ? '连接中' : '连接',
-                              style: const TextStyle(fontSize: 11)),
+                          onPressed: connecting
+                              ? null
+                              : () async {
+                                  if (selectedAddr.isEmpty) {
+                                    await showBleDeviceSheet(context);
+                                    return;
+                                  }
+                                  try {
+                                    await ref
+                                        .read(connectionProvider.notifier)
+                                        .connectBle(selectedAddr);
+                                    if (context.mounted) {
+                                      final st =
+                                          ref.read(connectionProvider).status;
+                                      final lbl = (st.targetName.isNotEmpty &&
+                                              st.targetName.toLowerCase() !=
+                                                  'unknown')
+                                          ? st.targetName
+                                          : selectedAddr;
+                                      showAppToast(context, '已连接 $lbl');
+                                    }
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      showAppToast(
+                                        context,
+                                        e
+                                            .toString()
+                                            .replaceFirst('Exception: ', ''),
+                                        isError: true,
+                                      );
+                                    }
+                                  }
+                                },
                         ),
                     ],
                   );
                 },
               ),
             ),
-          ],
-        ),
-        actions: [
-          Consumer(
-            builder: (context, ref, _) {
-              final connected = ref.watch(
-                connectionProvider.select((c) => c.status.connected),
-              );
-              final session = ref.read(powerSessionProvider);
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: '查遥测',
-                    icon: const Icon(Icons.refresh, size: 19),
-                    onPressed: connected
-                        ? () async {
-                            try {
-                              await session.queryTelemetry();
-                            } catch (e) {
-                              if (context.mounted) {
-                                showAppToast(context, '$e', isError: true);
-                              }
+            const SizedBox(width: 4),
+            Consumer(
+              builder: (context, ref, _) {
+                final connected = ref.watch(
+                  connectionProvider.select((c) => c.status.connected),
+                );
+                final session = ref.read(powerSessionProvider);
+                return PrismIconBtn(
+                  glyph: AppGlyphs.refresh,
+                  size: 32,
+                  iconSize: 17,
+                  tooltip: '查遥测',
+                  onPressed: connected
+                      ? () async {
+                          try {
+                            await session.queryTelemetry();
+                          } catch (e) {
+                            if (context.mounted) {
+                              showAppToast(context, '$e', isError: true);
                             }
                           }
-                        : null,
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: '软件与固件版本信息',
-                    icon: const Icon(Icons.info_outline, size: 19),
-                    onPressed: () => _showSystemInfoDialog(context),
-                  ),
-                ],
-              );
-            },
-          ),
-          Consumer(
-            builder: (_, updateRef, _) {
-              final hasUpdate = updateRef.watch(
-                updateProvider.select((u) => u.hasUpdate),
-              );
-              return IconButton(
-                visualDensity: VisualDensity.compact,
-                tooltip: hasUpdate ? '设置（有新版本可用）' : '设置',
-                icon: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    const Icon(Icons.settings_outlined, size: 19),
-                    if (hasUpdate)
-                      Positioned(
-                        right: -2,
-                        top: -2,
-                        child: Container(
-                          width: 8,
-                          height: 8,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFF10B981),
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                onPressed: () => _openSettings(context),
-              );
-            },
-          ),
-          const SizedBox(width: 4),
-        ],
-      ),
-      body: Column(
-        children: [
-          Consumer(
-            builder: (_, ref, _) {
-              final (connecting, scanning) = ref.watch(
-                connectionProvider.select((c) => (c.connecting, c.scanning)),
-              );
-              return ConnectingProgressBar(
-                active: connecting || scanning,
-                color: connecting ? Colors.amber.shade700 : cs.primary,
-              );
-            },
-          ),
-          Expanded(child: _buildPages(isDesktop: false)),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            selectedIcon: Icon(Icons.dashboard),
-            label: '监控台',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.build_outlined),
-            selectedIcon: Icon(Icons.build),
-            label: '校准',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.terminal_outlined),
-            selectedIcon: Icon(Icons.terminal),
-            label: '调试',
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _AppLogoBadge extends StatelessWidget {
-  final double size;
-  final double radius;
-
-  const _AppLogoBadge({required this.size, required this.radius});
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(
-          color: dark
-              ? const Color(0xFF34D399).withValues(alpha: 0.35)
-              : Colors.black.withValues(alpha: 0.12),
-          width: 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: (dark ? const Color(0xFF34D399) : Colors.black)
-                .withValues(alpha: dark ? 0.18 : 0.12),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius - 0.8),
-        child: Image.asset(
-          'assets/icons/app_logo.png',
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          filterQuality: FilterQuality.medium,
+                        }
+                      : null,
+                );
+              },
+            ),
+            PrismIconBtn(
+              glyph: AppGlyphs.info,
+              size: 32,
+              iconSize: 17,
+              tooltip: '软件与固件版本信息',
+              onPressed: () => _showSystemInfoDialog(context),
+            ),
+            Consumer(
+              builder: (_, updateRef, _) {
+                final hasUpdate = updateRef.watch(
+                  updateProvider.select((u) => u.hasUpdate),
+                );
+                return PrismIconBtn(
+                  glyph: AppGlyphs.settings,
+                  size: 32,
+                  iconSize: 17,
+                  showDot: hasUpdate,
+                  tooltip: hasUpdate ? '设置（有新版本可用）' : '设置',
+                  onPressed: () => _openSettings(context),
+                );
+              },
+            ),
+          ],
         ),
       ),
     );

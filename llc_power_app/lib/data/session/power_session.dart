@@ -17,8 +17,13 @@ class PowerSession {
   int _rxBytes = 0;
 
   final Map<int, Completer<int>> _ackWaiters = {};
-  Completer<void>? _adcWaiter;
+  final Map<int, Completer<int>> _paramWaiters = {};
+  final List<Completer<DeviceInfo>> _infoWaiters = [];
+  final Map<int, Future<void>> _cmdLocks = {};
+  final List<Completer<AdcRawData>> _adcWaiters = [];
   Completer<VoutCalPoint>? _calPtWaiter;
+  int? _calPtWaitingIdx;
+  Future<void> _calPtLock = Future<void>.value();
 
   void Function(String msg, LogLevel level)? onLog;
   void Function(String dir, List<int> raw)? onRawLog;
@@ -52,14 +57,29 @@ class PowerSession {
       }
     }
     _ackWaiters.clear();
-    if (_adcWaiter != null && !_adcWaiter!.isCompleted) {
-      _adcWaiter!.completeError(Exception('连接已断开'));
+    for (final waiter in _paramWaiters.values) {
+      if (!waiter.isCompleted) {
+        waiter.completeError(Exception('连接已断开'));
+      }
     }
-    _adcWaiter = null;
+    _paramWaiters.clear();
+    for (final waiter in _infoWaiters) {
+      if (!waiter.isCompleted) {
+        waiter.completeError(Exception('连接已断开'));
+      }
+    }
+    _infoWaiters.clear();
+    for (final waiter in _adcWaiters) {
+      if (!waiter.isCompleted) {
+        waiter.completeError(Exception('连接已断开'));
+      }
+    }
+    _adcWaiters.clear();
     if (_calPtWaiter != null && !_calPtWaiter!.isCompleted) {
       _calPtWaiter!.completeError(Exception('连接已断开'));
     }
     _calPtWaiter = null;
+    _calPtWaitingIdx = null;
   }
 
   void handleRawRx(List<int> data) {
@@ -82,6 +102,15 @@ class PowerSession {
     } else if (cmd == kCmdRespAck && payload.length == 2) {
       final reqCmd = payload[0];
       final err = payload[1];
+      if (reqCmd == kCmdCalPtGet &&
+          err != 0 &&
+          _calPtWaiter != null &&
+          !_calPtWaiter!.isCompleted) {
+        final errName = kErrNames[err] ?? '$err';
+        _calPtWaiter!.completeError(
+          Exception('下位机拒绝读取校准表项: $errName'),
+        );
+      }
       final waiter = _ackWaiters.remove(reqCmd);
       if (waiter != null && !waiter.isCompleted) {
         waiter.complete(err);
@@ -94,6 +123,13 @@ class PowerSession {
       final info = parseDeviceInfo(payload);
       if (info != null) {
         onDeviceInfo?.call(info);
+        if (_infoWaiters.isNotEmpty) {
+          final pending = List<Completer<DeviceInfo>>.from(_infoWaiters);
+          _infoWaiters.clear();
+          for (final w in pending) {
+            if (!w.isCompleted) w.complete(info);
+          }
+        }
         onLog?.call(
           'INFO: Proto=${info.protoVer} FW=${info.fwVer} '
           'V=[${info.voutMinV.toStringAsFixed(2)}~${info.voutMaxV.toStringAsFixed(2)}V] '
@@ -107,6 +143,10 @@ class PowerSession {
       final pid = bd.getUint8(0);
       final val = bd.getInt32(1, Endian.little);
       onParamValue?.call(pid, val);
+      final pWaiter = _paramWaiters.remove(pid);
+      if (pWaiter != null && !pWaiter.isCompleted) {
+        pWaiter.complete(val);
+      }
       onLog?.call(
         'PARAM [0x${pid.toRadixString(16).padLeft(2, '0').toUpperCase()}] = $val',
         LogLevel.ok,
@@ -115,14 +155,24 @@ class PowerSession {
       final parsedAdc = parseAdcRaw(payload);
       if (parsedAdc != null) {
         onAdcRaw?.call(parsedAdc);
-        if (_adcWaiter != null && !_adcWaiter!.isCompleted) {
-          _adcWaiter!.complete();
+        if (_adcWaiters.isNotEmpty) {
+          final pending = List<Completer<AdcRawData>>.from(_adcWaiters);
+          _adcWaiters.clear();
+          for (final waiter in pending) {
+            if (!waiter.isCompleted) {
+              waiter.complete(parsedAdc);
+            }
+          }
         }
       }
     } else if (cmd == kCmdRespCalPt) {
       final pt = parseVoutCalPoint(payload);
       if (pt != null) {
-        if (_calPtWaiter != null && !_calPtWaiter!.isCompleted) {
+        if (_calPtWaiter != null &&
+            !_calPtWaiter!.isCompleted &&
+            (_calPtWaitingIdx == null ||
+                pt.idx == _calPtWaitingIdx ||
+                pt.count == 0)) {
           _calPtWaiter!.complete(pt);
         }
         onLog?.call(
@@ -133,12 +183,19 @@ class PowerSession {
     }
   }
 
-  Future<void> waitNextAdcRaw({Duration timeout = const Duration(milliseconds: 500)}) async {
-    _adcWaiter = Completer<void>();
-    await sendCmd(kCmdSysAction, [kSysActGetAdcRaw]);
+  Future<AdcRawData?> waitNextAdcRaw({
+    Duration timeout = const Duration(milliseconds: 500),
+  }) async {
+    final waiter = Completer<AdcRawData>();
+    _adcWaiters.add(waiter);
     try {
-      await _adcWaiter!.future.timeout(timeout);
-    } catch (_) {}
+      await sendCmd(kCmdSysAction, [kSysActGetAdcRaw]);
+      return await waiter.future.timeout(timeout);
+    } on TimeoutException {
+      return null;
+    } finally {
+      _adcWaiters.remove(waiter);
+    }
   }
 
   Future<void> sendRaw(List<int> raw) async {
@@ -175,6 +232,29 @@ class PowerSession {
     int retries = 2,
     int ackTimeoutMs = 450,
   ]) async {
+    final key = cmd & 0xFF;
+    final prev = _cmdLocks[key] ?? Future<void>.value();
+    final gate = Completer<void>();
+    final current = gate.future;
+    _cmdLocks[key] = current;
+
+    try {
+      await prev.catchError((_) {});
+      await _sendCmdReliableLocked(key, payload, retries, ackTimeoutMs);
+    } finally {
+      if (identical(_cmdLocks[key], current)) {
+        _cmdLocks.remove(key);
+      }
+      gate.complete();
+    }
+  }
+
+  Future<void> _sendCmdReliableLocked(
+    int cmd,
+    List<int> payload,
+    int retries,
+    int ackTimeoutMs,
+  ) async {
     final frame = packFrame(cmd, payload);
     for (var attempt = 0; attempt <= retries; attempt++) {
       final completer = Completer<int>();
@@ -190,7 +270,7 @@ class PowerSession {
         }
         return;
       } on TimeoutException {
-        if (_ackWaiters[cmd] == completer) {
+        if (identical(_ackWaiters[cmd], completer)) {
           _ackWaiters.remove(cmd);
         }
         if (attempt < retries) {
@@ -205,6 +285,10 @@ class PowerSession {
           );
           throw Exception(
               '指令 0x${cmd.toRadixString(16).padLeft(2, '0').toUpperCase()} 下位机无应答 (ACK 超时)');
+        }
+      } finally {
+        if (identical(_ackWaiters[cmd], completer)) {
+          _ackWaiters.remove(cmd);
         }
       }
     }
@@ -278,11 +362,49 @@ class PowerSession {
 
   Future<void> sysAction(int action) {
     final act = action & 0xFF;
-    if (act == 1 || act == 2 || act == 5 || act == 6) {
-      final timeout = (act == 5 || act == 6) ? 1200 : 500;
+    if (act == kSysActClearFault ||
+        act == kSysActCalZero ||
+        act == kSysActSaveCalib ||
+        act == kSysActResetCalib ||
+        act == kSysActSaveUserCfg ||
+        act == kSysActResetUserCfg) {
+      final isFlash = act == kSysActSaveCalib ||
+          act == kSysActResetCalib ||
+          act == kSysActSaveUserCfg ||
+          act == kSysActResetUserCfg;
+      final timeout = isFlash ? 1200 : 500;
       return sendCmdReliable(kCmdSysAction, [act], 2, timeout);
     }
     return sendCmd(kCmdSysAction, [act]);
+  }
+
+  Future<DeviceInfo?> queryDeviceInfo({int timeoutMs = 600}) async {
+    final waiter = Completer<DeviceInfo>();
+    _infoWaiters.add(waiter);
+    try {
+      await sendCmd(kCmdSysAction, [kSysActGetInfo]);
+      return await waiter.future.timeout(Duration(milliseconds: timeoutMs));
+    } catch (_) {
+      return null;
+    } finally {
+      _infoWaiters.remove(waiter);
+    }
+  }
+
+  Future<int?> queryParam(int paramId, {int timeoutMs = 450}) async {
+    final pid = paramId & 0xFF;
+    final waiter = Completer<int>();
+    _paramWaiters[pid] = waiter;
+    try {
+      await sendCmd(kCmdParamGet, [pid]);
+      return await waiter.future.timeout(Duration(milliseconds: timeoutMs));
+    } catch (_) {
+      return null;
+    } finally {
+      if (identical(_paramWaiters[pid], waiter)) {
+        _paramWaiters.remove(pid);
+      }
+    }
   }
 
   Future<void> setStream(int intervalMs) {
@@ -326,22 +448,40 @@ class PowerSession {
     int retries = 2,
     int timeoutMs = 600,
   }) async {
-    for (var attempt = 0; attempt <= retries; attempt++) {
-      final completer = Completer<VoutCalPoint>();
-      _calPtWaiter = completer;
-      try {
-        await sendCmd(kCmdCalPtGet, [idx & 0xFF]);
-        return await completer.future.timeout(Duration(milliseconds: timeoutMs));
-      } on TimeoutException {
-        if (_calPtWaiter == completer) {
-          _calPtWaiter = null;
-        }
-        if (attempt >= retries) {
-          throw Exception('读取校准表第 $idx 项超时');
+    final prev = _calPtLock;
+    final gate = Completer<void>();
+    _calPtLock = gate.future;
+
+    try {
+      await prev.catchError((_) {});
+      final targetIdx = idx & 0xFF;
+      for (var attempt = 0; attempt <= retries; attempt++) {
+        final completer = Completer<VoutCalPoint>();
+        _calPtWaiter = completer;
+        _calPtWaitingIdx = targetIdx;
+        try {
+          await sendCmd(kCmdCalPtGet, [targetIdx]);
+          return await completer.future
+              .timeout(Duration(milliseconds: timeoutMs));
+        } on TimeoutException {
+          if (identical(_calPtWaiter, completer)) {
+            _calPtWaiter = null;
+            _calPtWaitingIdx = null;
+          }
+          if (attempt >= retries) {
+            throw Exception('读取校准表第 $idx 项超时');
+          }
+        } finally {
+          if (identical(_calPtWaiter, completer)) {
+            _calPtWaiter = null;
+            _calPtWaitingIdx = null;
+          }
         }
       }
+      throw Exception('读取校准表第 $idx 项失败');
+    } finally {
+      gate.complete();
     }
-    throw Exception('读取校准表第 $idx 项失败');
   }
 
   Future<List<VoutCalPoint>> readAllVoutCalPoints() async {

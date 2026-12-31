@@ -1,11 +1,14 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:prism_ui/icons/icons.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 import '../core/protocol.dart';
 import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
+import '../ui/app_glyphs.dart';
+import 'prism_components.dart';
 
 /// Formats a preset value compactly: `48.00 -> 48V`, `54.50 -> 54.5V`, `48.25 -> 48.25V`.
 String formatPresetValue(double value, String unit) {
@@ -27,7 +30,7 @@ Future<void> showVoltagePresetsDialog(
   BuildContext context, {
   int? focusIndex,
 }) {
-  return showDialog<void>(
+  return showPrismModal<void>(
     context: context,
     builder: (_) => _QuickPresetsDialogBody(
       isCurrent: false,
@@ -40,7 +43,7 @@ Future<void> showCurrentPresetsDialog(
   BuildContext context, {
   int? focusIndex,
 }) {
-  return showDialog<void>(
+  return showPrismModal<void>(
     context: context,
     builder: (_) => _QuickPresetsDialogBody(
       isCurrent: true,
@@ -166,8 +169,10 @@ class _QuickPresetsDialogBodyState
         return;
       }
       if (val < minVal || val > maxVal) {
-        setState(() => _errorText =
-            '第 ${i + 1} 组$_label需在 ${minVal.toStringAsFixed(2)} ~ ${maxVal.toStringAsFixed(2)} $_unit 之间');
+        setState(
+          () => _errorText =
+              '第 ${i + 1} 组$_label需在 ${minVal.toStringAsFixed(2)} ~ ${maxVal.toStringAsFixed(2)} $_unit 之间',
+        );
         return;
       }
       parsed.add((val * 100).round() / 100.0);
@@ -198,275 +203,180 @@ class _QuickPresetsDialogBodyState
         (c) => widget.isCurrent ? c.targetI : c.targetV,
       ),
     );
-    final isCyber = ref.watch(
-      settingsProvider.select((s) => s.seedTheme == SeedTheme.cyber),
-    );
-    final shadCs = ShadTheme.of(context).colorScheme;
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final accent = widget.isCurrent
-        ? (dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8))
-        : (dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58));
-    final dialogRadius = isCyber ? 8.0 : 20.0;
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final accent =
+        widget.isCurrent ? AppAccents.current(dark) : AppAccents.voltage(dark);
 
-    return Dialog(
-      backgroundColor: shadCs.card,
-      surfaceTintColor: Colors.transparent,
-      elevation: dark ? 16 : 8,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(dialogRadius),
-        side: BorderSide(
-          color: shadCs.border.withValues(alpha: dark ? 0.9 : 0.75),
-        ),
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 380),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Header
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: accent.withValues(alpha: dark ? 0.18 : 0.12),
-                      borderRadius: BorderRadius.circular(isCyber ? 6 : 10),
-                    ),
-                    child: Icon(
-                      LucideIcons.slidersHorizontal,
-                      size: 18,
-                      color: accent,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '自定义快速设定$_label',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: shadCs.foreground,
-                            height: 1.25,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          '量程 ${minVal.toStringAsFixed(2)} ~ ${maxVal.toStringAsFixed(2)} $_unit · 当前 ${_formatForInput(curTarget)}$_unit',
-                          style: kMonoStyle.copyWith(
-                            fontSize: 11,
-                            color: shadCs.mutedForeground,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(
-                    width: 30,
-                    height: 30,
-                    child: IconButton(
-                      padding: EdgeInsets.zero,
-                      visualDensity: VisualDensity.compact,
-                      tooltip: '关闭',
-                      icon: Icon(
-                        LucideIcons.x,
-                        size: 16,
-                        color: shadCs.mutedForeground,
-                      ),
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-
-              // 5 preset rows
-              for (var i = 0; i < _controllers.length; i++) ...[
-                if (i > 0) const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Container(
-                      width: 32,
-                      height: 32,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: shadCs.muted,
-                        borderRadius: BorderRadius.circular(isCyber ? 5 : 9),
-                        border: Border.all(
-                          color: shadCs.border.withValues(alpha: 0.7),
-                        ),
-                      ),
-                      child: Text(
-                        'P${i + 1}',
-                        style: kMonoStyle.copyWith(
-                          fontSize: 11.5,
+    return SizedBox(
+      width: 360,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                PrismIconPlate(
+                  glyph: AppGlyphs.sliders,
+                  color: accent,
+                  size: 36,
+                  iconSize: 18,
+                  radius: 10,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '自定义快速设定$_label',
+                        style: TextStyle(
+                          fontSize: 16,
                           fontWeight: FontWeight.bold,
-                          color: shadCs.foreground,
+                          color: cs.onSurface,
+                          height: 1.25,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _controllers[i],
-                        focusNode: _focusNodes[i],
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        inputFormatters: [
-                          FilteringTextInputFormatter.allow(
-                            RegExp(r'^\d*\.?\d{0,2}$'),
-                          ),
-                        ],
-                        textAlign: TextAlign.right,
+                      const SizedBox(height: 3),
+                      Text(
+                        '量程 ${minVal.toStringAsFixed(2)} ~ ${maxVal.toStringAsFixed(2)} $_unit · 当前 ${_formatForInput(curTarget)}$_unit',
                         style: kMonoStyle.copyWith(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        decoration: InputDecoration(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 9,
-                          ),
-                          suffixText: _unit,
-                          suffixStyle: kMonoStyle.copyWith(
-                            fontSize: 12,
-                            color: shadCs.mutedForeground,
-                          ),
-                        ),
-                        onTap: () {
-                          final c = _controllers[i];
-                          c.selection = TextSelection(
-                            baseOffset: 0,
-                            extentOffset: c.text.length,
-                          );
-                        },
-                        onChanged: (_) {
-                          if (_errorText != null) {
-                            setState(() => _errorText = null);
-                          }
-                        },
-                        onSubmitted: (_) {
-                          if (i < _controllers.length - 1) {
-                            _focusNodes[i + 1].requestFocus();
-                          } else {
-                            _save();
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      message: '填入当前目标$_label (${_formatForInput(curTarget)}$_unit)',
-                      child: InkWell(
-                        onTap: () => _fillFromCurrent(i),
-                        borderRadius: BorderRadius.circular(isCyber ? 5 : 9),
-                        child: Container(
-                          height: 36,
-                          padding: const EdgeInsets.symmetric(horizontal: 9),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: shadCs.muted.withValues(alpha: 0.7),
-                            borderRadius: BorderRadius.circular(isCyber ? 5 : 9),
-                            border: Border.all(
-                              color: shadCs.border.withValues(alpha: 0.7),
-                            ),
-                          ),
-                          child: Text(
-                            '当前',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w500,
-                              color: shadCs.mutedForeground,
-                            ),
-                          ),
+                          fontSize: 11,
+                          color: cs.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
+                ),
+                PrismIconBtn(
+                  glyph: Glyphs.close,
+                  size: 30,
+                  iconSize: 15,
+                  tooltip: '关闭',
+                  onPressed: () => Navigator.of(context).pop(),
                 ),
               ],
-
-              if (_errorText != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.red.withValues(alpha: dark ? 0.18 : 0.1),
-                    borderRadius: BorderRadius.circular(isCyber ? 6 : 9),
-                  ),
-                  child: Text(
-                    _errorText!,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: dark ? Colors.red.shade300 : Colors.red.shade700,
-                    ),
-                  ),
-                ),
-              ] else ...[
-                const SizedBox(height: 10),
-                Text(
-                  '点击监控台预设按钮仅快速调整数值，点击「下发」并确认后才会发送给电源；长按任意预设可快速修改。',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: shadCs.mutedForeground,
-                    height: 1.35,
-                  ),
-                ),
-              ],
-
-              const SizedBox(height: 14),
-
-              // Footer actions
+            ),
+            const SizedBox(height: 14),
+            for (var i = 0; i < _controllers.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
               Row(
                 children: [
-                  ShadButton.ghost(
-                    size: ShadButtonSize.sm,
-                    height: 36,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    foregroundColor: shadCs.mutedForeground,
-                    onPressed: _saving ? null : _resetDefaults,
-                    child: const Text('恢复默认', style: TextStyle(fontSize: 12)),
-                  ),
-                  const Spacer(),
-                  ShadButton.outline(
-                    size: ShadButtonSize.sm,
-                    height: 36,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    onPressed:
-                        _saving ? null : () => Navigator.of(context).pop(),
-                    child: const Text('取消', style: TextStyle(fontSize: 12)),
+                  DecoratedBox(
+                    decoration: ShapeDecoration(
+                      color: cs.surfaceContainerHighest,
+                      shape: AppShape.all(9),
+                    ),
+                    child: SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: Center(
+                        child: Text(
+                          'P${i + 1}',
+                          style: kMonoStyle.copyWith(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                   const SizedBox(width: 8),
-                  ShadButton(
-                    size: ShadButtonSize.sm,
-                    height: 36,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    enabled: !_saving,
-                    onPressed: _save,
-                    child: Text(
-                      _saving ? '保存中...' : '保存',
-                      style: const TextStyle(
-                        fontSize: 12,
+                  Expanded(
+                    child: PrismTextField(
+                      controller: _controllers[i],
+                      focusNode: _focusNodes[i],
+                      height: 36,
+                      radius: 10,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(
+                          RegExp(r'^\d*\.?\d{0,2}$'),
+                        ),
+                      ],
+                      textAlign: TextAlign.right,
+                      suffixText: _unit,
+                      style: kMonoStyle.copyWith(
+                        fontSize: 14,
                         fontWeight: FontWeight.w600,
                       ),
+                      onTap: () {
+                        final c = _controllers[i];
+                        c.selection = TextSelection(
+                          baseOffset: 0,
+                          extentOffset: c.text.length,
+                        );
+                      },
+                      onChanged: (_) {
+                        if (_errorText != null) {
+                          setState(() => _errorText = null);
+                        }
+                      },
+                      onSubmitted: (_) {
+                        if (i < _controllers.length - 1) {
+                          _focusNodes[i + 1].requestFocus();
+                        } else {
+                          _save();
+                        }
+                      },
                     ),
+                  ),
+                  const SizedBox(width: 6),
+                  PrismButton.tonal(
+                    label: '当前',
+                    height: 34,
+                    fontSize: 11.5,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    onPressed: () => _fillFromCurrent(i),
                   ),
                 ],
               ),
             ],
-          ),
+            const SizedBox(height: 10),
+            if (_errorText != null)
+              prismClearErrorNotice(context, _errorText!)
+            else
+              Text(
+                '点击监控台预设按钮仅快速调整数值，点击「下发」并确认后才会发送给电源；长按任意预设可快速修改。',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: cs.onSurfaceVariant,
+                  height: 1.35,
+                ),
+              ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                PrismButton.ghost(
+                  label: '恢复默认',
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  onPressed: _saving ? null : _resetDefaults,
+                ),
+                const Spacer(),
+                PrismButton.outline(
+                  label: '取消',
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                ),
+                const SizedBox(width: 8),
+                PrismButton(
+                  label: _saving ? '保存中...' : '保存',
+                  loading: _saving,
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  onPressed: _saving ? null : _save,
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

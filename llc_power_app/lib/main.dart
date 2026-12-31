@@ -1,10 +1,11 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 import 'providers/app_providers.dart';
 import 'screens/home_screen.dart';
 import 'theme/app_theme.dart';
+import 'ui/app_localizations.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -20,17 +21,48 @@ class LlcPowerApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final (seedTheme, darkMode) = ref.watch(
-      settingsProvider.select((s) => (s.seedTheme, s.darkMode)),
+    final (seedTheme, darkMode, colorStyle, pureBlack, glassMode) = ref.watch(
+      settingsProvider.select(
+        (s) => (
+          s.seedTheme,
+          s.darkMode,
+          s.colorStyle,
+          s.pureBlack,
+          s.glassMode,
+        ),
+      ),
     );
-    return ShadApp(
+    final effectiveDark = seedTheme == SeedTheme.cyber ? true : darkMode;
+    return PrismApp(
       title: 'LLC 数控电源控制台',
       debugShowCheckedModeBanner: false,
       locale: const Locale('zh', 'CN'),
-      theme: buildShadTheme(seedTheme, false),
-      darkTheme: buildShadTheme(seedTheme, true),
-      themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
-      materialThemeBuilder: (context, _) => buildAppTheme(seedTheme, darkMode),
+      supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+      localizationsDelegates: appLocalizationsDelegates,
+      theme: buildAppTheme(
+        seedTheme,
+        false,
+        colorStyle: colorStyle,
+        pureBlack: pureBlack,
+      ),
+      darkTheme: buildAppTheme(
+        seedTheme,
+        true,
+        colorStyle: colorStyle,
+        pureBlack: pureBlack,
+      ),
+      themeMode: effectiveDark ? ThemeMode.dark : ThemeMode.light,
+      liquidGlass: toLiquidGlassQuality(glassMode),
+      stackedBanners: true,
+      bannerTopInset: 10,
+      builder: (context, child) {
+        final size = MediaQuery.sizeOf(context);
+        return ViewScope(
+          size: size,
+          isMobile: size.width < 1024,
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: const HomeScreen(),
     );
   }

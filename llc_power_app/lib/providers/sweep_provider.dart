@@ -188,8 +188,8 @@ class SweepNotifier extends Notifier<SweepState> {
           if (_cancelled || !ref.read(connectionProvider).status.connected) {
             break;
           }
-          await session.waitNextAdcRaw();
-          final val = ref.read(telemetryProvider).adcRaw.byChannel(ch);
+          final adc = await session.waitNextAdcRaw();
+          final val = adc?.byChannel(ch);
           if (val != null) rawList.add(val);
           await Future.delayed(const Duration(milliseconds: 25));
         }

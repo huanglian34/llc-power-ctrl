@@ -1,8 +1,11 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
+import '../ui/app_glyphs.dart';
+import 'prism_components.dart';
 
 class DacControlPanel extends ConsumerStatefulWidget {
   final VoidCallback onOpenCalib;
@@ -27,29 +30,31 @@ class _DacControlPanelState extends ConsumerState<DacControlPanel>
     final (dacCv, dacCc) = ref.watch(
       telemetryProvider.select((t) => (t.raw.dacCv, t.raw.dacCc)),
     );
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final cs = Theme.of(context).colorScheme;
-    final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
-    final iColor = dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8);
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final vColor = AppAccents.voltage(dark);
+    final iColor = AppAccents.current(dark);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            InkWell(
+            PressRegion(
               onTap: () => setState(() => _autoApply = !_autoApply),
-              borderRadius: BorderRadius.circular(8),
+              shape: AppShape.sm,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: Checkbox(
-                      value: _autoApply,
-                      onChanged: (v) => setState(() => _autoApply = v ?? false),
-                      visualDensity: VisualDensity.compact,
+                    width: 28,
+                    height: 28,
+                    child: FittedBox(
+                      child: Checkbox(
+                        value: _autoApply,
+                        onChanged: (v) =>
+                            setState(() => _autoApply = v ?? false),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -61,21 +66,22 @@ class _DacControlPanelState extends ConsumerState<DacControlPanel>
               ),
             ),
             const Spacer(),
-            FilledButton.tonalIcon(
+            PrismButton.tonal(
+              label: '校准工作台',
+              glyph: AppGlyphs.calibrate,
+              height: 30,
+              fontSize: 11,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               onPressed: widget.onOpenCalib,
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                minimumSize: const Size(0, 30),
-              ),
-              icon: const Icon(Icons.build_outlined, size: 14),
-              label: const Text('校准工作台', style: TextStyle(fontSize: 11)),
             ),
             const SizedBox(width: 6),
-            IconButton.filledTonal(
-              onPressed: () => setState(() => _syncToken++),
+            PrismIconBtn(
+              glyph: AppGlyphs.refresh,
+              tonal: true,
+              size: 30,
+              iconSize: 15,
               tooltip: '同步下位机当前 DAC 设定值',
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.sync, size: 16),
+              onPressed: () => setState(() => _syncToken++),
             ),
           ],
         ),
@@ -126,7 +132,6 @@ class _DacChannelCard extends ConsumerStatefulWidget {
 class _DacChannelCardState extends ConsumerState<_DacChannelCard> {
   late double _draftNum;
   late TextEditingController _textCtrl;
-  bool _dragging = false;
   bool _busy = false;
   double? _lastActual;
 
@@ -143,10 +148,8 @@ class _DacChannelCardState extends ConsumerState<_DacChannelCard> {
     super.didUpdateWidget(oldWidget);
     if (widget.actual != null && widget.actual != _lastActual) {
       _lastActual = widget.actual;
-      if (!_dragging) {
-        _draftNum = widget.actual!;
-        _textCtrl.text = _draftNum.toStringAsFixed(4);
-      }
+      _draftNum = widget.actual!;
+      _textCtrl.text = _draftNum.toStringAsFixed(4);
     }
     if (widget.syncToken != oldWidget.syncToken && widget.actual != null) {
       _draftNum = widget.actual!;
@@ -179,12 +182,17 @@ class _DacChannelCardState extends ConsumerState<_DacChannelCard> {
       }
       if (mounted) {
         showAppToast(
-            context, '已下发 ${widget.label} = ${clamped.toStringAsFixed(4)} V');
+          context,
+          '已下发 ${widget.label} = ${clamped.toStringAsFixed(4)} V',
+        );
       }
     } catch (e) {
       if (mounted) {
-        showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-            isError: true);
+        showAppToast(
+          context,
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -205,24 +213,24 @@ class _DacChannelCardState extends ConsumerState<_DacChannelCard> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
     final isDirty =
         widget.actual != null && (widget.actual! - _draftNum).abs() >= 0.0005;
 
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(16),
-      ),
+    return PrismInsetBox(
+      radius: 16,
       child: Column(
         children: [
           Row(
             children: [
               Text(
                 widget.label,
-                style:
-                    const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: cs.onSurface,
+                ),
               ),
               const SizedBox(width: 8),
               Text(
@@ -247,56 +255,56 @@ class _DacChannelCardState extends ConsumerState<_DacChannelCard> {
                   '(未下发)',
                   style: TextStyle(
                     fontSize: 10,
-                    color: Colors.amber.shade700,
+                    color: AppAccents.warning(dark),
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
             ],
           ),
-          SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: widget.accentColor,
-              thumbColor: widget.accentColor,
-              trackHeight: 4,
-            ),
-            child: Slider(
-              min: 0.0,
-              max: 2.5,
-              divisions: 500,
-              value: _draftNum.clamp(0.0, 2.5),
-              onChangeStart: (_) => _dragging = true,
-              onChanged: (v) {
-                setState(() {
-                  _draftNum = _clamp(v);
-                  _textCtrl.text = _draftNum.toStringAsFixed(4);
-                });
-              },
-              onChangeEnd: (v) {
-                _dragging = false;
-                if (widget.autoApplyOnRelease) {
-                  _send(v);
-                }
-              },
-            ),
+          const SizedBox(height: 2),
+          PrismSlider(
+            min: 0.0,
+            max: 2.5,
+            divisions: 500,
+            accentColor: widget.accentColor,
+            value: _draftNum.clamp(0.0, 2.5),
+            onChanged: (v) {
+              setState(() {
+                _draftNum = _clamp(v);
+                _textCtrl.text = _draftNum.toStringAsFixed(4);
+              });
+            },
+            onChangeEnd: (v) {
+              if (widget.autoApplyOnRelease) {
+                _send(v);
+              }
+            },
           ),
+          const SizedBox(height: 2),
           Row(
             children: [
-              IconButton.filledTonal(
-                onPressed: () => _step(-0.01),
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.remove, size: 16),
+              PrismIconBtn(
+                glyph: AppGlyphs.remove,
+                tonal: true,
+                size: 32,
+                iconSize: 15,
                 tooltip: '-0.01V',
+                onPressed: () => _step(-0.01),
               ),
               const SizedBox(width: 6),
               Expanded(
-                child: TextField(
+                child: PrismTextField(
                   controller: _textCtrl,
+                  height: 34,
+                  radius: 10,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   textAlign: TextAlign.right,
                   style: kMonoStyle.copyWith(
-                      fontSize: 13, fontWeight: FontWeight.w600),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
                   onChanged: (s) {
                     final v = double.tryParse(s);
                     if (v != null) {
@@ -307,8 +315,10 @@ class _DacChannelCardState extends ConsumerState<_DacChannelCard> {
                     final v = double.tryParse(s);
                     if (v == null) {
                       showAppToast(
-                          context, '请输入合法的 ${widget.label} 电压 (0~2.5V)',
-                          isError: true);
+                        context,
+                        '请输入合法的 ${widget.label} 电压 (0~2.5V)',
+                        isError: true,
+                      );
                       return;
                     }
                     _send(v);
@@ -316,34 +326,34 @@ class _DacChannelCardState extends ConsumerState<_DacChannelCard> {
                 ),
               ),
               const SizedBox(width: 6),
-              IconButton.filledTonal(
-                onPressed: () => _step(0.01),
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.add, size: 16),
+              PrismIconBtn(
+                glyph: AppGlyphs.add,
+                tonal: true,
+                size: 32,
+                iconSize: 15,
                 tooltip: '+0.01V',
+                onPressed: () => _step(0.01),
               ),
               const SizedBox(width: 6),
-              FilledButton(
+              PrismButton(
+                label: _busy ? '发送中' : (widget.channel == 'cv' ? '设 CV' : '设 CC'),
+                loading: _busy,
+                height: 34,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
                 onPressed: _busy
                     ? null
                     : () {
                         final v = double.tryParse(_textCtrl.text);
                         if (v == null) {
                           showAppToast(
-                              context, '请输入合法的 ${widget.label} 电压 (0~2.5V)',
-                              isError: true);
+                            context,
+                            '请输入合法的 ${widget.label} 电压 (0~2.5V)',
+                            isError: true,
+                          );
                           return;
                         }
                         _send(v);
                       },
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  minimumSize: const Size(0, 36),
-                ),
-                child: Text(
-                  _busy ? '发送中' : (widget.channel == 'cv' ? '设 CV' : '设 CC'),
-                  style: const TextStyle(fontSize: 12),
-                ),
               ),
             ],
           ),

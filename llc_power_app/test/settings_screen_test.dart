@@ -1,12 +1,13 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:prism_ui/prism_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:llc_power_app/providers/app_providers.dart';
 import 'package:llc_power_app/screens/settings_screen.dart';
 import 'package:llc_power_app/theme/app_theme.dart';
+import 'package:llc_power_app/ui/app_localizations.dart';
 
 void main() {
   testWidgets('SettingsScreen renders grouped sections and updates settings',
@@ -28,10 +29,17 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: ShadApp(
-          theme: buildShadTheme(SeedTheme.shadcn, false),
-          darkTheme: buildShadTheme(SeedTheme.shadcn, true),
-          materialThemeBuilder: (_, _) => buildAppTheme(SeedTheme.shadcn, false),
+        child: PrismApp(
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+          localizationsDelegates: appLocalizationsDelegates,
+          theme: buildAppTheme(SeedTheme.shadcn, false),
+          darkTheme: buildAppTheme(SeedTheme.shadcn, true),
+          builder: (_, child) => ViewScope(
+            size: const Size(390, 844),
+            isMobile: true,
+            child: child!,
+          ),
           home: SettingsScreen(
             onCheckUpdate: (_) async => checkUpdateCalled++,
             onShowSystemInfo: (_) async => systemInfoCalled++,
@@ -43,10 +51,42 @@ void main() {
 
     expect(find.text('设置'), findsOneWidget);
     expect(find.text('外观与主题'), findsOneWidget);
-    expect(find.text('显示与采集'), findsOneWidget);
-    expect(find.text('快速设定管理'), findsOneWidget);
 
-    // Switch filter mode
+    // Switch Prism ColorStyle
+    await tester.tap(find.text('沉浸'));
+    await tester.pump();
+    expect(container.read(settingsProvider).colorStyle, AppColorStyle.tinted);
+
+    // Switch liquid glass mode
+    await tester.tap(find.text('增强'));
+    await tester.pump();
+    expect(container.read(settingsProvider).glassMode, AppGlassMode.ultra);
+
+    // Toggle pure black AMOLED mode
+    await tester.tap(find.text('纯黑模式 (AMOLED)'));
+    await tester.pump();
+    expect(container.read(settingsProvider).pureBlack, isTrue);
+
+    // Switch theme preset
+    await tester.ensureVisible(find.text('科技蓝'));
+    await tester.tap(find.text('科技蓝'));
+    await tester.pump();
+    expect(container.read(settingsProvider).seedTheme, SeedTheme.blue);
+
+    // Toggle dark mode (scroll back up to top so the tile is visible below floating AppBar)
+    tester.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(0);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('深色模式'));
+    await tester.pump();
+    expect(container.read(settingsProvider).darkMode, isTrue);
+
+    // Scroll to display & presets
+    await tester.scrollUntilVisible(
+      find.text('原始'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('显示与采集'), findsOneWidget);
     await tester.tap(find.text('原始'));
     await tester.pump();
     expect(
@@ -54,18 +94,13 @@ void main() {
       DisplayFilterMode.off,
     );
 
-    // Switch theme preset
-    await tester.tap(find.text('科技蓝'));
-    await tester.pump();
-    expect(container.read(settingsProvider).seedTheme, SeedTheme.blue);
-
-    // Toggle dark mode
-    await tester.tap(find.text('深色模式'));
-    await tester.pump();
-    expect(container.read(settingsProvider).darkMode, isTrue);
-
     // Open voltage preset editor from Settings
-    await tester.ensureVisible(find.text('电压快速设定（5 组）'));
+    await tester.scrollUntilVisible(
+      find.text('电压快速设定（5 组）'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('快速设定管理'), findsOneWidget);
     await tester.tap(find.text('电压快速设定（5 组）'));
     await tester.pumpAndSettle();
     expect(find.text('自定义快速设定电压'), findsOneWidget);

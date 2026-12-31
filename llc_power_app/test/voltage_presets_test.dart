@@ -1,13 +1,32 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:prism_ui/prism_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:llc_power_app/core/protocol.dart';
 import 'package:llc_power_app/providers/app_providers.dart';
 import 'package:llc_power_app/theme/app_theme.dart';
+import 'package:llc_power_app/ui/app_localizations.dart';
+import 'package:llc_power_app/widgets/prism_components.dart';
 import 'package:llc_power_app/widgets/voltage_presets_dialog.dart';
+
+Widget _host(ProviderContainer container, Widget home) =>
+    UncontrolledProviderScope(
+      container: container,
+      child: PrismApp(
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+        localizationsDelegates: appLocalizationsDelegates,
+        theme: buildAppTheme(SeedTheme.shadcn, false),
+        builder: (_, child) => ViewScope(
+          size: const Size(390, 844),
+          isMobile: true,
+          child: child!,
+        ),
+        home: home,
+      ),
+    );
 
 void main() {
   test('formatPresetVoltage and formatPresetCurrent trim trailing zeros cleanly',
@@ -38,7 +57,6 @@ void main() {
     expect(loaded.voltagePresets, [40.0, 46.5, 52.25, 58.0, 75.0]);
     expect(loaded.currentPresets, [1.0, 3.5, 6.25, 12.0, 22.0]);
 
-    // Corrupt / short / negative entries fall back to defaults per slot.
     final normalizedV =
         SettingsRepository.normalizeVoltagePresets([45.126, -1, 'bad']);
     expect(normalizedV.length, 5);
@@ -71,18 +89,15 @@ void main() {
     container.read(controlDraftProvider.notifier).setTargetV(53.5);
 
     await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: ShadApp(
-          theme: buildShadTheme(SeedTheme.shadcn, false),
-          materialThemeBuilder: (_, _) => buildAppTheme(SeedTheme.shadcn, false),
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: Center(
-                child: ElevatedButton(
-                  onPressed: () => showVoltagePresetsDialog(context),
-                  child: const Text('open'),
-                ),
+      _host(
+        container,
+        Builder(
+          builder: (context) => Surface(
+            color: SurfaceLevel.page.colorOf(context.colorScheme),
+            child: Center(
+              child: PrismButton(
+                label: 'open',
+                onPressed: () => showVoltagePresetsDialog(context),
               ),
             ),
           ),
@@ -93,23 +108,18 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
 
-    final dialogCard = find.descendant(
-      of: find.byType(Dialog),
-      matching: find.byType(Material),
-    );
-    final rect = tester.getRect(dialogCard.first);
+    final dialogCard = find.byKey(const ValueKey('prism_modal_surface'));
+    final rect = tester.getRect(dialogCard);
     expect(rect.left, greaterThanOrEqualTo(18));
     expect(rect.right, lessThanOrEqualTo(372));
     expect(find.text('自定义快速设定电压'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(5));
 
-    // Reject out-of-range input.
     await tester.enterText(find.byType(TextField).at(0), '99');
     await tester.tap(find.text('保存'));
     await tester.pump();
     expect(find.textContaining('第 1 组电压需在'), findsOneWidget);
 
-    // Fill slot 1 from current target voltage (53.5V) and set slot 2 to 66.25V.
     await tester.tap(find.text('当前').first);
     await tester.pump();
     await tester.enterText(find.byType(TextField).at(1), '66.25');
@@ -137,18 +147,15 @@ void main() {
     container.read(controlDraftProvider.notifier).setTargetI(7.5);
 
     await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: ShadApp(
-          theme: buildShadTheme(SeedTheme.shadcn, false),
-          materialThemeBuilder: (_, _) => buildAppTheme(SeedTheme.shadcn, false),
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: Center(
-                child: ElevatedButton(
-                  onPressed: () => showCurrentPresetsDialog(context),
-                  child: const Text('open_i'),
-                ),
+      _host(
+        container,
+        Builder(
+          builder: (context) => Surface(
+            color: SurfaceLevel.page.colorOf(context.colorScheme),
+            child: Center(
+              child: PrismButton(
+                label: 'open_i',
+                onPressed: () => showCurrentPresetsDialog(context),
               ),
             ),
           ),
@@ -162,7 +169,6 @@ void main() {
     expect(find.text('自定义快速设定电流'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(5));
 
-    // Reject out-of-range input (< 0.2A or > 25A).
     await tester.enterText(find.byType(TextField).at(0), '0.1');
     await tester.tap(find.text('保存'));
     await tester.pump();
@@ -173,7 +179,6 @@ void main() {
     await tester.pump();
     expect(find.textContaining('第 1 组电流需在'), findsOneWidget);
 
-    // Fill slot 1 from current target current (7.5A) and set slot 2 to 12.25A.
     await tester.tap(find.text('当前').first);
     await tester.pump();
     await tester.enterText(find.byType(TextField).at(1), '12.25');

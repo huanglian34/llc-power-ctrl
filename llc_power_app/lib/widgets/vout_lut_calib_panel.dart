@@ -1,14 +1,16 @@
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 import '../core/protocol.dart';
 import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
+import '../ui/app_glyphs.dart';
+import 'prism_components.dart';
 
-/// 推荐出厂 10 挡原始 DAC_CV (V)，覆盖 ~40.9V ~ 75.5V（避开 77V 硬件上限饱和区）
 const List<double> _kDefaultDacScheduleV = [
   2.4000,
   2.2500,
@@ -36,7 +38,8 @@ class _LutRowDraft {
   _LutRowDraft({required double dacV, double? voutV, this.adcRaw = 0})
       : dacCtrl = TextEditingController(text: dacV.toStringAsFixed(4)),
         voutCtrl = TextEditingController(
-            text: voutV != null ? voutV.toStringAsFixed(3) : '');
+          text: voutV != null ? voutV.toStringAsFixed(3) : '',
+        );
 
   void dispose() {
     dacCtrl.dispose();
@@ -104,14 +107,12 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
       showAppToast(context, '最多支持 $kVoutCalMaxPoints 个校准点', isError: true);
       return;
     }
-    double nextDac = 1.25;
+    var nextDac = 1.25;
     if (_rows.isNotEmpty) {
       final last = double.tryParse(_rows.last.dacCtrl.text) ?? 0.5;
       nextDac = (last - 0.1).clamp(0.0, 2.5);
     }
-    setState(() {
-      _rows.add(_LutRowDraft(dacV: nextDac));
-    });
+    setState(() => _rows.add(_LutRowDraft(dacV: nextDac)));
   }
 
   void _removeRow(int idx) {
@@ -135,16 +136,16 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
     for (var i = 0; i < _rows.length; i++) {
       final dV = double.tryParse(_rows[i].dacCtrl.text.trim());
       final vV = double.tryParse(_rows[i].voutCtrl.text.trim());
-      if (dV == null || vV == null) {
-        return null;
-      }
-      pts.add(VoutCalPoint(
-        idx: i,
-        count: _rows.length,
-        voutMv: (vV * 1000.0).round(),
-        dac01Mv: (dV * 10000.0).round(),
-        adcRaw: _rows[i].adcRaw,
-      ));
+      if (dV == null || vV == null) return null;
+      pts.add(
+        VoutCalPoint(
+          idx: i,
+          count: _rows.length,
+          voutMv: (vV * 1000.0).round(),
+          dac01Mv: (dV * 10000.0).round(),
+          adcRaw: _rows[i].adcRaw,
+        ),
+      );
     }
     pts.sort((a, b) => a.voutMv.compareTo(b.voutMv));
     return [
@@ -178,8 +179,9 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
           }
           _rows.clear();
           for (final p in pts) {
-            _rows.add(_LutRowDraft(
-                dacV: p.dacV, voutV: p.voutV, adcRaw: p.adcRaw));
+            _rows.add(
+              _LutRowDraft(dacV: p.dacV, voutV: p.voutV, adcRaw: p.adcRaw),
+            );
           }
           _activeRowIdx = null;
         }
@@ -194,8 +196,11 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
       }
     } catch (e) {
       if (mounted && !silent) {
-        showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-            isError: true);
+        showAppToast(
+          context,
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -209,8 +214,11 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
     }
     final dacV = double.tryParse(_rows[idx].dacCtrl.text.trim());
     if (dacV == null || dacV < 0 || dacV > 2.5) {
-      showAppToast(context, '第 ${idx + 1} 挡 DAC_CV 必须在 0 ~ 2.5 V 之间',
-          isError: true);
+      showAppToast(
+        context,
+        '第 ${idx + 1} 挡 DAC_CV 必须在 0 ~ 2.5 V 之间',
+        isError: true,
+      );
       return;
     }
     final session = ref.read(powerSessionProvider);
@@ -222,10 +230,10 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
         _rawResetDone = true;
       }
       await session.setDac(cv: dacV);
-      // 无论 MCU_BLK 处于 STANDBY 还是 RUNNING，只要外部电源已通电即可直接等待稳定并抓取 ADC 原始值
       await Future.delayed(const Duration(milliseconds: 800));
-      await session.waitNextAdcRaw();
-      final liveRaw = ref.read(telemetryProvider).adcRaw.vout;
+      final adc = await session.waitNextAdcRaw();
+      final liveRaw =
+          adc?.vout ?? ref.read(telemetryProvider.notifier).latestAdcRaw.vout;
       if (!mounted) return;
       setState(() {
         _activeRowIdx = idx;
@@ -240,8 +248,11 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
       );
     } catch (e) {
       if (mounted) {
-        showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-            isError: true);
+        showAppToast(
+          context,
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -253,8 +264,8 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
     final session = ref.read(powerSessionProvider);
     setState(() => _busy = true);
     try {
-      await session.waitNextAdcRaw();
-      final liveRaw = ref.read(telemetryProvider).adcRaw.vout;
+      final adc = await session.waitNextAdcRaw();
+      final liveRaw = adc?.vout;
       if (!mounted) return;
       if (liveRaw != null && liveRaw > 0) {
         setState(() => _rows[idx].adcRaw = liveRaw);
@@ -264,8 +275,11 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
       }
     } catch (e) {
       if (mounted) {
-        showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-            isError: true);
+        showAppToast(
+          context,
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -291,7 +305,6 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
     final session = ref.read(powerSessionProvider);
     setState(() => _busy = true);
     try {
-      // 写入 Flash 必须在待机态：如仍在运行则先自动关断输出
       if (!ref.read(telemetryProvider).raw.isStandby) {
         await session.setPower(false);
         await Future.delayed(const Duration(milliseconds: 220));
@@ -311,7 +324,6 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
       await session.sysAction(kSysActSaveCalib);
       await Future.delayed(const Duration(milliseconds: 80));
 
-      // 回读校验
       final readback = await session.readAllVoutCalPoints();
       if (!mounted) return;
       setState(() {
@@ -326,7 +338,8 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
         _rows.clear();
         for (final p in readback) {
           _rows.add(
-              _LutRowDraft(dacV: p.dacV, voutV: p.voutV, adcRaw: p.adcRaw));
+            _LutRowDraft(dacV: p.dacV, voutV: p.voutV, adcRaw: p.adcRaw),
+          );
         }
       });
       showAppToast(
@@ -337,8 +350,11 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
       );
     } catch (e) {
       if (mounted) {
-        showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-            isError: true);
+        showAppToast(
+          context,
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -367,8 +383,11 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
       showAppToast(context, '已清除下位机分段校准表并保存到 Flash（回退理论公式）');
     } catch (e) {
       if (mounted) {
-        showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-            isError: true);
+        showAppToast(
+          context,
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -397,8 +416,11 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
       showAppToast(context, '已按分段校准表下发目标电压 ${v.toStringAsFixed(2)} V');
     } catch (e) {
       if (mounted) {
-        showAppToast(context, e.toString().replaceFirst('Exception: ', ''),
-            isError: true);
+        showAppToast(
+          context,
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -423,7 +445,8 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
     final connected =
         ref.watch(connectionProvider.select((c) => c.status.connected));
     final session = ref.read(powerSessionProvider);
-    final cs = Theme.of(context).colorScheme;
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
     final isStandby = tel.isStandby;
 
     final parsedPts = _parseDraftPoints();
@@ -435,530 +458,523 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
         ? (spotMeas - _spotTargetV!) * 1000.0
         : null;
 
-    final tableCard = Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: WrapAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text(
-                          '输出电压多点分段校准表 (VOUT LUT)',
-                          style: TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: _deviceActiveCount >= 2
-                                ? Colors.green.withValues(alpha: 0.14)
-                                : cs.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            _deviceActiveCount >= 2
-                                ? '已生效: $_deviceActiveCount点 (${_deviceAdcCalActive ? 'DAC+ADC' : '仅DAC'})'
-                                : '下位机未建表 (理论公式)',
-                            style: kMonoStyle.copyWith(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: _deviceActiveCount >= 2
-                                  ? Colors.green.shade700
-                                  : cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '逐挡点「输出」调电压 → 填入万用表实测输出电压 → 校验通过后写入 Flash',
-                      style: TextStyle(
-                          fontSize: 11, color: cs.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    FilledButton.icon(
-                      onPressed: (_busy || !connected)
-                          ? null
-                          : () async {
-                              try {
-                                await session.setPower(isStandby);
-                              } catch (e) {
-                                if (context.mounted) {
-                                  showAppToast(context, '$e', isError: true);
-                                }
-                              }
-                            },
-                      style: FilledButton.styleFrom(
-                        backgroundColor: isStandby
-                            ? const Color(0xFF059669)
-                            : const Color(0xFFE11D48),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        minimumSize: const Size(0, 32),
-                      ),
-                      icon: Icon(
-                          isStandby ? Icons.power_settings_new : Icons.power_off,
-                          size: 14),
-                      label: Text(isStandby ? '开启输出 ON' : '关闭输出 OFF',
-                          style: const TextStyle(fontSize: 11)),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: (_busy || !connected)
-                          ? null
-                          : () => _readFromDevice(),
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        minimumSize: const Size(0, 32),
-                      ),
-                      icon: const Icon(Icons.download, size: 14),
-                      label: const Text('读取下位机表',
-                          style: TextStyle(fontSize: 11)),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: _busy
-                          ? null
-                          : () => setState(() => _loadDefaultSchedule()),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        minimumSize: const Size(0, 32),
-                      ),
-                      icon: const Icon(Icons.auto_fix_high, size: 14),
-                      label: const Text('推荐10挡',
-                          style: TextStyle(fontSize: 11)),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed:
-                          (_busy || _rows.length >= kVoutCalMaxPoints)
-                              ? null
-                              : _addRow,
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        minimumSize: const Size(0, 32),
-                      ),
-                      icon: const Icon(Icons.add, size: 14),
-                      label:
-                          const Text('加点', style: TextStyle(fontSize: 11)),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final compact = constraints.maxWidth < 580;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (!compact) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: cs.surfaceContainerHighest
-                              .withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          children: [
-                            SizedBox(
-                              width: 26,
-                              child: Text('#',
-                                  style: kMonoStyle.copyWith(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold)),
-                            ),
-                            const SizedBox(
-                              width: 88,
-                              child: Text('原始 DAC_CV(V)',
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600)),
-                            ),
-                            const SizedBox(width: 6),
-                            const SizedBox(
-                              width: 62,
-                              child: Text('理论参考',
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600)),
-                            ),
-                            const SizedBox(width: 6),
-                            const SizedBox(
-                              width: 64,
-                              child: Text('触发',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600)),
-                            ),
-                            const SizedBox(width: 6),
-                            const Expanded(
-                              child: Text('万用表实测 VOUT (V)',
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600)),
-                            ),
-                            const SizedBox(width: 6),
-                            const SizedBox(
-                              width: 54,
-                              child: Text('ADC',
-                                  textAlign: TextAlign.right,
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600)),
-                            ),
-                            const SizedBox(width: 6),
-                            const SizedBox(
-                              width: 54,
-                              child: Text('段斜率',
-                                  textAlign: TextAlign.right,
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600)),
-                            ),
-                            const SizedBox(width: 28),
-                          ],
+    final tableCard = PrismCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '输出电压多点分段校准表 (VOUT LUT)',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: cs.onSurface,
                         ),
                       ),
-                      const SizedBox(height: 6),
+                      PrismBadge(
+                        label: _deviceActiveCount >= 2
+                            ? '已生效: $_deviceActiveCount点 (${_deviceAdcCalActive ? 'DAC+ADC' : '仅DAC'})'
+                            : '下位机未建表 (理论公式)',
+                        color: _deviceActiveCount >= 2
+                            ? AppAccents.success(dark)
+                            : cs.onSurfaceVariant,
+                        mono: true,
+                      ),
                     ],
-                    for (var i = 0; i < _rows.length; i++)
-                      compact
-                          ? _buildCompactRow(i, connected, cs)
-                          : _buildRow(i, connected, cs),
-                  ],
-                );
-              },
-            ),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: validation == null
-                    ? cs.surfaceContainerHighest.withValues(alpha: 0.45)
-                    : validation.valid
-                        ? Colors.green.withValues(alpha: 0.1)
-                        : Colors.red.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: validation == null
-                      ? cs.outlineVariant.withValues(alpha: 0.3)
-                      : validation.valid
-                          ? Colors.green.withValues(alpha: 0.4)
-                          : Colors.red.withValues(alpha: 0.4),
-                ),
-              ),
-              child: Text(
-                validation == null
-                    ? '尚有未填实测电压的挡位（当前共 ${_rows.length} 挡，支持 2~$kVoutCalMaxPoints 挡）'
-                    : validation.valid
-                        ? '校验通过：共 ${parsedPts!.length} 点，严格单调且每段斜率均在合理区间 (9.0~21.0 V/V)'
-                        : '校验未通过：${validation.error}',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: validation == null
-                      ? cs.onSurfaceVariant
-                      : validation.valid
-                          ? Colors.green.shade700
-                          : Colors.red.shade700,
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  onPressed: (_busy ||
-                          !connected ||
-                          validation == null ||
-                          !validation.valid)
-                      ? null
-                      : _saveTableToFlash,
-                  icon: const Icon(Icons.save, size: 16),
-                  label: Text(
-                    isStandby ? '写入校准表并存 Flash' : '自动关机并写入 Flash',
-                    style: const TextStyle(fontSize: 12),
                   ),
-                ),
-                OutlinedButton.icon(
-                  onPressed: (_busy ||
-                          !connected ||
-                          !isStandby ||
-                          _deviceActiveCount == 0)
-                      ? null
-                      : _clearDeviceTable,
-                  icon: const Icon(Icons.delete_outline, size: 16),
-                  label: const Text('清除下位机表', style: TextStyle(fontSize: 12)),
-                ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    '逐挡点「输出」调电压 → 填入万用表实测输出电压 → 校验通过后写入 Flash',
+                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  PrismButton(
+                    label: isStandby ? '开启输出 ON' : '关闭输出 OFF',
+                    glyph: isStandby ? AppGlyphs.power : AppGlyphs.powerOff,
+                    variant: isStandby
+                        ? PrismButtonVariant.success
+                        : PrismButtonVariant.destructive,
+                    height: 32,
+                    fontSize: 11,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    onPressed: (_busy || !connected)
+                        ? null
+                        : () async {
+                            try {
+                              await session.setPower(isStandby);
+                            } catch (e) {
+                              if (context.mounted) {
+                                showAppToast(context, '$e', isError: true);
+                              }
+                            }
+                          },
+                  ),
+                  PrismButton.tonal(
+                    label: '读取下位机表',
+                    glyph: AppGlyphs.download,
+                    height: 32,
+                    fontSize: 11,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    onPressed:
+                        (_busy || !connected) ? null : () => _readFromDevice(),
+                  ),
+                  PrismButton.outline(
+                    label: '推荐10挡',
+                    glyph: AppGlyphs.wand,
+                    height: 32,
+                    fontSize: 11,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() => _loadDefaultSchedule()),
+                  ),
+                  PrismButton.outline(
+                    label: '加点',
+                    glyph: AppGlyphs.add,
+                    height: 32,
+                    fontSize: 11,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    onPressed: (_busy || _rows.length >= kVoutCalMaxPoints)
+                        ? null
+                        : _addRow,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 580;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!compact) ...[
+                    PrismInsetBox(
+                      radius: 10,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 26,
+                            child: Text(
+                              '#',
+                              style: kMonoStyle.copyWith(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 88,
+                            child: Text(
+                              '原始 DAC_CV(V)',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 62,
+                            child: Text(
+                              '理论参考',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 64,
+                            child: Text(
+                              '触发',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '万用表实测 VOUT (V)',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 54,
+                            child: Text(
+                              'ADC',
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 54,
+                            child: Text(
+                              '段斜率',
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 28),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  for (var i = 0; i < _rows.length; i++)
+                    compact
+                        ? _buildCompactRow(i, connected, cs, dark)
+                        : _buildRow(i, connected, cs, dark),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 10),
+          PrismInsetBox(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            color: validation == null
+                ? null
+                : (validation.valid
+                        ? AppAccents.success(dark)
+                        : AppAccents.danger(dark))
+                    .withValues(alpha: dark ? 0.16 : 0.09),
+            borderColor: validation == null
+                ? null
+                : (validation.valid
+                        ? AppAccents.success(dark)
+                        : AppAccents.danger(dark))
+                    .withValues(alpha: 0.38),
+            child: Text(
+              validation == null
+                  ? '尚有未填实测电压的挡位（当前共 ${_rows.length} 挡，支持 2~$kVoutCalMaxPoints 挡）'
+                  : validation.valid
+                      ? '校验通过：共 ${parsedPts!.length} 点，严格单调且每段斜率均在合理区间 (9.0~21.0 V/V)'
+                      : '校验未通过：${validation.error}',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: validation == null
+                    ? cs.onSurfaceVariant
+                    : validation.valid
+                        ? AppAccents.success(dark)
+                        : AppAccents.danger(dark),
+              ),
             ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              PrismButton(
+                label: isStandby ? '写入校准表并存 Flash' : '自动关机并写入 Flash',
+                glyph: AppGlyphs.save,
+                height: 36,
+                onPressed: (_busy ||
+                        !connected ||
+                        validation == null ||
+                        !validation.valid)
+                    ? null
+                    : _saveTableToFlash,
+              ),
+              PrismButton.outline(
+                label: '清除下位机表',
+                glyph: AppGlyphs.trash,
+                height: 36,
+                onPressed: (_busy ||
+                        !connected ||
+                        !isStandby ||
+                        _deviceActiveCount == 0)
+                    ? null
+                    : _clearDeviceTable,
+              ),
+            ],
+          ),
+        ],
       ),
     );
 
-    final spotCheckCard = Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('校准后非校准点抽测验证',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 2),
-            Text(
-              '保存 Flash 并重新开启输出后，下发任意中间电压点对比万用表实测误差',
-              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+    final spotCheckCard = PrismCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '校准后非校准点抽测验证',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.bold,
+              color: cs.onSurface,
             ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final v in _kSpotCheckVolts)
-                  FilledButton.tonal(
-                    onPressed: (_busy || !connected)
-                        ? null
-                        : () => _outputSpotCheck(v),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      minimumSize: const Size(0, 32),
-                    ),
-                    child: Text('${v.toStringAsFixed(1)}V',
-                        style: kMonoStyle.copyWith(fontSize: 11)),
-                  ),
-                OutlinedButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : () {
-                          // 在 40.5 ~ 76.0 V 之间随机生成 0.1V 步进抽测点
-                          final steps = ((76.0 - 40.5) * 10).round();
-                          final rv = double.parse(
-                              (40.5 + _rng.nextInt(steps + 1) * 0.1)
-                                  .toStringAsFixed(2));
-                          if (connected) {
-                            _outputSpotCheck(rv);
-                          } else {
-                            setState(() {
-                              _spotSliderV = rv.clamp(39.3, 77.0);
-                              _spotSetCtrl.text = rv.toStringAsFixed(2);
-                            });
-                          }
-                        },
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(0, 32),
-                  ),
-                  icon: const Icon(Icons.shuffle, size: 14),
-                  label: const Text('随机一点', style: TextStyle(fontSize: 11)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Text('39.3V',
-                    style: kMonoStyle.copyWith(
-                        fontSize: 10, color: cs.onSurfaceVariant)),
-                Expanded(
-                  child: Slider(
-                    min: 39.3,
-                    max: 77.0,
-                    divisions: 377,
-                    value: _spotSliderV.clamp(39.3, 77.0),
-                    label: '${_spotSliderV.toStringAsFixed(1)} V',
-                    onChanged: _busy
-                        ? null
-                        : (v) {
-                            final snapped =
-                                double.parse(v.toStringAsFixed(1));
-                            setState(() {
-                              _spotSliderV = snapped;
-                              _spotSetCtrl.text = snapped.toStringAsFixed(2);
-                            });
-                          },
-                    onChangeEnd: (_busy || !connected)
-                        ? null
-                        : (v) {
-                            final snapped =
-                                double.parse(v.toStringAsFixed(1));
-                            _outputSpotCheck(snapped);
-                          },
-                  ),
-                ),
-                Text('77.0V',
-                    style: kMonoStyle.copyWith(
-                        fontSize: 10, color: cs.onSurfaceVariant)),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                SizedBox(
-                  width: 96,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('目标电压 (V)',
-                          style: TextStyle(
-                              fontSize: 11, color: cs.onSurfaceVariant)),
-                      const SizedBox(height: 4),
-                      TextField(
-                        controller: _spotSetCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true),
-                        inputFormatters: _kDecimalFormatters,
-                        style: kMonoStyle.copyWith(
-                            fontSize: 12, fontWeight: FontWeight.w600),
-                        decoration: InputDecoration(
-                          hintText: '60.00',
-                          hintStyle: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.normal,
-                            color: cs.onSurfaceVariant.withValues(alpha: 0.45),
-                          ),
-                          suffixText: 'V',
-                          suffixStyle: kMonoStyle.copyWith(
-                            fontSize: 11,
-                            color: cs.onSurfaceVariant,
-                          ),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
-                        ),
-                        onChanged: (txt) {
-                          final v = double.tryParse(txt.trim());
-                          if (v != null && v >= 39.3 && v <= 77.0) {
-                            setState(() => _spotSliderV = v);
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.tonalIcon(
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '保存 Flash 并重新开启输出后，下发任意中间电压点对比万用表实测误差',
+            style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final v in _kSpotCheckVolts)
+                PrismButton.tonal(
+                  label: '${v.toStringAsFixed(1)}V',
+                  height: 30,
+                  fontSize: 11,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   onPressed: (_busy || !connected)
                       ? null
-                      : () {
-                          final v = double.tryParse(_spotSetCtrl.text.trim());
-                          if (v == null || v < 39.27 || v > 77.00) {
-                            showAppToast(context, '请输入 39.27 ~ 77.00 V',
-                                isError: true);
-                            return;
-                          }
-                          _outputSpotCheck(v);
+                      : () => _outputSpotCheck(v),
+                ),
+              PrismButton.outline(
+                label: '随机一点',
+                glyph: AppGlyphs.shuffle,
+                height: 30,
+                fontSize: 11,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                onPressed: _busy
+                    ? null
+                    : () {
+                        final steps = ((76.0 - 40.5) * 10).round();
+                        final rv = double.parse(
+                          (40.5 + _rng.nextInt(steps + 1) * 0.1)
+                              .toStringAsFixed(2),
+                        );
+                        if (connected) {
+                          _outputSpotCheck(rv);
+                        } else {
+                          setState(() {
+                            _spotSliderV = rv.clamp(39.3, 77.0);
+                            _spotSetCtrl.text = rv.toStringAsFixed(2);
+                          });
+                        }
+                      },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Text(
+                '39.3V',
+                style: kMonoStyle.copyWith(
+                  fontSize: 10,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: PrismSlider(
+                  min: 39.3,
+                  max: 77.0,
+                  divisions: 377,
+                  value: _spotSliderV.clamp(39.3, 77.0),
+                  label: '${_spotSliderV.toStringAsFixed(1)} V',
+                  onChanged: _busy
+                      ? null
+                      : (v) {
+                          final snapped = double.parse(v.toStringAsFixed(1));
+                          setState(() {
+                            _spotSliderV = snapped;
+                            _spotSetCtrl.text = snapped.toStringAsFixed(2);
+                          });
                         },
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    minimumSize: const Size(0, 36),
-                  ),
-                  icon: const Icon(Icons.send, size: 14),
-                  label: const Text('下发验证', style: TextStyle(fontSize: 12)),
+                  onChangeEnd: (_busy || !connected)
+                      ? null
+                      : (v) {
+                          final snapped = double.parse(v.toStringAsFixed(1));
+                          _outputSpotCheck(snapped);
+                        },
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('万用表实测 (V)',
-                          style: TextStyle(
-                              fontSize: 11, color: cs.onSurfaceVariant)),
-                      const SizedBox(height: 4),
-                      TextField(
-                        controller: _spotMeasCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true),
-                        inputFormatters: _kDecimalFormatters,
-                        style: kMonoStyle.copyWith(
-                            fontSize: 12, fontWeight: FontWeight.w600),
-                        decoration: InputDecoration(
-                          hintText: '输入实测值，如 60.004',
-                          hintStyle: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.normal,
-                            color: cs.onSurfaceVariant.withValues(alpha: 0.45),
-                          ),
-                          suffixText: 'V',
-                          suffixStyle: kMonoStyle.copyWith(
-                            fontSize: 11,
-                            color: cs.onSurfaceVariant,
-                          ),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
-                        ),
-                        onChanged: (_) => setState(() {}),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            if (spotErrMv != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: (spotErrMv.abs() <= 20
-                          ? Colors.green
-                          : spotErrMv.abs() <= 50
-                              ? Colors.amber
-                              : Colors.red)
-                      .withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '目标 ${_spotTargetV!.toStringAsFixed(2)} V · 实测 ${spotMeas!.toStringAsFixed(3)} V · '
-                  '误差 ${spotErrMv >= 0 ? '+' : ''}${spotErrMv.toStringAsFixed(1)} mV '
-                  '(${(spotErrMv / (_spotTargetV! * 10.0)).abs().toStringAsFixed(3)}%)',
-                  style: kMonoStyle.copyWith(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: spotErrMv.abs() <= 20
-                        ? Colors.green.shade700
-                        : spotErrMv.abs() <= 50
-                            ? Colors.amber.shade800
-                            : Colors.red.shade700,
-                  ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '77.0V',
+                style: kMonoStyle.copyWith(
+                  fontSize: 10,
+                  color: cs.onSurfaceVariant,
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              SizedBox(
+                width: 98,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '目标电压 (V)',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    PrismTextField(
+                      controller: _spotSetCtrl,
+                      height: 36,
+                      radius: 10,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      inputFormatters: _kDecimalFormatters,
+                      hintText: '60.00',
+                      suffixText: 'V',
+                      style: kMonoStyle.copyWith(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      onChanged: (txt) {
+                        final v = double.tryParse(txt.trim());
+                        if (v != null && v >= 39.3 && v <= 77.0) {
+                          setState(() => _spotSliderV = v);
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              PrismButton.tonal(
+                label: '下发验证',
+                glyph: AppGlyphs.send,
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                onPressed: (_busy || !connected)
+                    ? null
+                    : () {
+                        final v = double.tryParse(_spotSetCtrl.text.trim());
+                        if (v == null || v < 39.27 || v > 77.00) {
+                          showAppToast(
+                            context,
+                            '请输入 39.27 ~ 77.00 V',
+                            isError: true,
+                          );
+                          return;
+                        }
+                        _outputSpotCheck(v);
+                      },
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '万用表实测 (V)',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    PrismTextField(
+                      controller: _spotMeasCtrl,
+                      height: 36,
+                      radius: 10,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      inputFormatters: _kDecimalFormatters,
+                      hintText: '输入实测值，如 60.004',
+                      suffixText: 'V',
+                      style: kMonoStyle.copyWith(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (spotErrMv != null) ...[
             const SizedBox(height: 10),
-            Text(
-              '当前实时参考：VOUT=${tel.vout?.toStringAsFixed(2) ?? '--.--'} V · '
-              'IOUT=${tel.iout?.toStringAsFixed(2) ?? '--.--'} A · '
-              'DAC_CV=${tel.dacCv?.toStringAsFixed(4) ?? '-.----'} V · 状态=${tel.state}',
-              style: kMonoStyle.copyWith(
-                  fontSize: 11, color: cs.onSurfaceVariant),
+            PrismInsetBox(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              color: (spotErrMv.abs() <= 20
+                      ? AppAccents.success(dark)
+                      : spotErrMv.abs() <= 50
+                          ? AppAccents.warning(dark)
+                          : AppAccents.danger(dark))
+                  .withValues(alpha: dark ? 0.16 : 0.1),
+              child: Text(
+                '目标 ${_spotTargetV!.toStringAsFixed(2)} V · 实测 ${spotMeas!.toStringAsFixed(3)} V · '
+                '误差 ${spotErrMv >= 0 ? '+' : ''}${spotErrMv.toStringAsFixed(1)} mV '
+                '(${(spotErrMv / (_spotTargetV! * 10.0)).abs().toStringAsFixed(3)}%)',
+                style: kMonoStyle.copyWith(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: spotErrMv.abs() <= 20
+                      ? AppAccents.success(dark)
+                      : spotErrMv.abs() <= 50
+                          ? AppAccents.warning(dark)
+                          : AppAccents.danger(dark),
+                ),
+              ),
             ),
           ],
-        ),
+          const SizedBox(height: 10),
+          Text(
+            '当前实时参考：VOUT=${tel.vout?.toStringAsFixed(2) ?? '--.--'} V · '
+            'IOUT=${tel.iout?.toStringAsFixed(2) ?? '--.--'} A · '
+            'DAC_CV=${tel.dacCv?.toStringAsFixed(4) ?? '-.----'} V · 状态=${tel.state}',
+            style: kMonoStyle.copyWith(
+              fontSize: 11,
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        ],
       ),
     );
 
@@ -989,28 +1005,22 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
     );
   }
 
-  Widget _buildRow(int i, bool connected, ColorScheme cs) {
+  Widget _buildRow(int i, bool connected, ColorScheme cs, bool dark) {
     final row = _rows[i];
     final isActive = _activeRowIdx == i;
     final dacV = double.tryParse(row.dacCtrl.text.trim());
     final theoryV = dacV != null ? (79.603 - 16.1323 * dacV) : null;
     final slope = _rowSlope(i);
     final slopeOk = slope != null && slope >= 9.0 && slope <= 21.0;
+    final okColor = AppAccents.success(dark);
+    final errColor = AppAccents.danger(dark);
 
-    return Container(
+    return PrismInsetBox(
       margin: const EdgeInsets.only(bottom: 6),
+      radius: 10,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      decoration: BoxDecoration(
-        color: isActive
-            ? Colors.green.withValues(alpha: 0.08)
-            : cs.surfaceContainerHighest.withValues(alpha: 0.28),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: isActive
-              ? Colors.green.withValues(alpha: 0.45)
-              : cs.outlineVariant.withValues(alpha: 0.25),
-        ),
-      ),
+      color: isActive ? okColor.withValues(alpha: dark ? 0.14 : 0.08) : null,
+      borderColor: isActive ? okColor.withValues(alpha: 0.45) : null,
       child: Row(
         children: [
           SizedBox(
@@ -1018,29 +1028,25 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
             child: Text(
               '${i + 1}',
               style: kMonoStyle.copyWith(
-                  fontSize: 11, fontWeight: FontWeight.bold),
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: cs.onSurface,
+              ),
             ),
           ),
           SizedBox(
             width: 88,
-            child: TextField(
+            child: PrismTextField(
               controller: row.dacCtrl,
+              height: 32,
+              radius: 8,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               inputFormatters: _kDecimalFormatters,
               textAlign: TextAlign.center,
+              hintText: '0~2.5',
               style: kMonoStyle.copyWith(fontSize: 12),
-              decoration: InputDecoration(
-                hintText: '0~2.5',
-                hintStyle: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.normal,
-                  color: cs.onSurfaceVariant.withValues(alpha: 0.45),
-                ),
-                isDense: true,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              ),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
               onChanged: (_) => setState(() {}),
             ),
           ),
@@ -1050,52 +1056,46 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
             child: Text(
               theoryV != null ? '${theoryV.toStringAsFixed(2)}V' : '--',
               style: kMonoStyle.copyWith(
-                  fontSize: 11, color: cs.onSurfaceVariant),
+                fontSize: 11,
+                color: cs.onSurfaceVariant,
+              ),
             ),
           ),
           const SizedBox(width: 6),
           SizedBox(
             width: 64,
-            child: FilledButton.tonal(
+            child: PrismButton.tonal(
+              label: '输出',
+              height: 30,
+              fontSize: 11,
+              expand: true,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
               onPressed:
                   (_busy || !connected) ? null : () => _outputRawPoint(i),
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                minimumSize: const Size(0, 30),
-              ),
-              child: const Text('输出', style: TextStyle(fontSize: 11)),
             ),
           ),
           const SizedBox(width: 6),
           Expanded(
-            child: TextField(
+            child: PrismTextField(
               controller: row.voutCtrl,
+              height: 32,
+              radius: 8,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               inputFormatters: _kDecimalFormatters,
+              hintText: theoryV != null
+                  ? '填入实测值 (约 ${theoryV.toStringAsFixed(2)})'
+                  : '填入万用表实测值',
+              suffixText: 'V',
               style: kMonoStyle.copyWith(
-                  fontSize: 12, fontWeight: FontWeight.w600),
-              decoration: InputDecoration(
-                hintText: theoryV != null
-                    ? '填入实测值 (约 ${theoryV.toStringAsFixed(2)})'
-                    : '填入万用表实测值',
-                hintStyle: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.normal,
-                  color: cs.onSurfaceVariant.withValues(alpha: 0.45),
-                ),
-                suffixText: 'V',
-                suffixStyle: kMonoStyle.copyWith(
-                  fontSize: 11,
-                  color: cs.onSurfaceVariant,
-                ),
-                isDense: true,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
               ),
               onChanged: (_) {
                 if (isActive) {
-                  final liveRaw = ref.read(telemetryProvider).adcRaw.vout;
+                  final liveRaw =
+                      ref.read(telemetryProvider.notifier).latestAdcRaw.vout ??
+                          ref.read(telemetryProvider).adcRaw.vout;
                   if (liveRaw != null && liveRaw > 0) {
                     row.adcRaw = liveRaw;
                   }
@@ -1109,23 +1109,23 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
             width: 54,
             child: Tooltip(
               message: isActive ? '点击重新采集当前稳定 ADC 原始值' : '请先点击本行「输出」再重采',
-              child: InkWell(
-                borderRadius: BorderRadius.circular(6),
+              child: PressRegion(
                 onTap: (_busy || !connected || !isActive)
                     ? null
                     : () => _recaptureRowAdc(i),
+                shape: AppShape.xs,
                 child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 2,
+                    vertical: 4,
+                  ),
                   child: Text(
                     row.adcRaw > 0 ? '${row.adcRaw}' : '--',
                     textAlign: TextAlign.right,
                     style: kMonoStyle.copyWith(
                       fontSize: 11,
                       decoration: isActive ? TextDecoration.underline : null,
-                      color: row.adcRaw > 0
-                          ? cs.primary
-                          : cs.onSurfaceVariant,
+                      color: row.adcRaw > 0 ? cs.primary : cs.onSurfaceVariant,
                     ),
                   ),
                 ),
@@ -1144,110 +1144,111 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
                 color: slope == null
                     ? cs.onSurfaceVariant
                     : slopeOk
-                        ? Colors.green.shade700
-                        : Colors.red.shade700,
+                        ? okColor
+                        : errColor,
               ),
             ),
           ),
-          SizedBox(
-            width: 28,
-            child: IconButton(
-              onPressed: (_busy || _rows.length <= 2)
-                  ? null
-                  : () => _removeRow(i),
-              icon: const Icon(Icons.close, size: 15),
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-              tooltip: '删除此挡位',
-            ),
+          PrismIconBtn(
+            glyph: AppGlyphs.trash,
+            size: 26,
+            iconSize: 13,
+            tooltip: '删除此挡位',
+            onPressed:
+                (_busy || _rows.length <= 2) ? null : () => _removeRow(i),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildCompactRow(int i, bool connected, ColorScheme cs) {
+  Widget _buildCompactRow(int i, bool connected, ColorScheme cs, bool dark) {
     final row = _rows[i];
     final isActive = _activeRowIdx == i;
     final dacV = double.tryParse(row.dacCtrl.text.trim());
     final theoryV = dacV != null ? (79.603 - 16.1323 * dacV) : null;
     final slope = _rowSlope(i);
     final slopeOk = slope != null && slope >= 9.0 && slope <= 21.0;
+    final okColor = AppAccents.success(dark);
+    final errColor = AppAccents.danger(dark);
 
-    return Container(
+    return PrismInsetBox(
       margin: const EdgeInsets.only(bottom: 8),
+      radius: 12,
       padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
-      decoration: BoxDecoration(
-        color: isActive
-            ? Colors.green.withValues(alpha: 0.08)
-            : cs.surfaceContainerHighest.withValues(alpha: 0.28),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isActive
-              ? Colors.green.withValues(alpha: 0.45)
-              : cs.outlineVariant.withValues(alpha: 0.25),
-        ),
-      ),
+      color: isActive ? okColor.withValues(alpha: dark ? 0.14 : 0.08) : null,
+      borderColor: isActive ? okColor.withValues(alpha: 0.45) : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              Text(
-                '#${i + 1}',
-                style: kMonoStyle.copyWith(
-                    fontSize: 11, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                theoryV != null ? '参考 ${theoryV.toStringAsFixed(2)}V' : '参考 --',
-                style: kMonoStyle.copyWith(
-                    fontSize: 11, color: cs.onSurfaceVariant),
-              ),
-              const SizedBox(width: 10),
-              Tooltip(
-                message: isActive ? '点击重新采集当前稳定 ADC 原始值' : '请先点击本行「输出」再重采',
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: (_busy || !connected || !isActive)
-                      ? null
-                      : () => _recaptureRowAdc(i),
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    child: Text(
-                      'ADC:${row.adcRaw > 0 ? row.adcRaw : '--'}',
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '#${i + 1}',
                       style: kMonoStyle.copyWith(
                         fontSize: 11,
-                        decoration: isActive ? TextDecoration.underline : null,
-                        color: row.adcRaw > 0
-                            ? cs.primary
-                            : cs.onSurfaceVariant,
+                        fontWeight: FontWeight.bold,
+                        color: cs.onSurface,
                       ),
                     ),
-                  ),
+                    Text(
+                      theoryV != null
+                          ? '参考 ${theoryV.toStringAsFixed(2)}V'
+                          : '参考 --',
+                      style: kMonoStyle.copyWith(
+                        fontSize: 11,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    PressRegion(
+                      onTap: (_busy || !connected || !isActive)
+                          ? null
+                          : () => _recaptureRowAdc(i),
+                      shape: AppShape.xs,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        child: Text(
+                          'ADC:${row.adcRaw > 0 ? row.adcRaw : '--'}',
+                          style: kMonoStyle.copyWith(
+                            fontSize: 11,
+                            decoration:
+                                isActive ? TextDecoration.underline : null,
+                            color: row.adcRaw > 0
+                                ? cs.primary
+                                : cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (slope != null)
+                      Text(
+                        '斜率 ${slope.toStringAsFixed(2)}',
+                        style: kMonoStyle.copyWith(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: slopeOk ? okColor : errColor,
+                        ),
+                      ),
+                  ],
                 ),
               ),
-              const Spacer(),
-              if (slope != null)
-                Text(
-                  '斜率 ${slope.toStringAsFixed(2)}',
-                  style: kMonoStyle.copyWith(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color:
-                        slopeOk ? Colors.green.shade700 : Colors.red.shade700,
-                  ),
-                ),
               const SizedBox(width: 4),
-              IconButton(
-                onPressed: (_busy || _rows.length <= 2)
-                    ? null
-                    : () => _removeRow(i),
-                icon: const Icon(Icons.close, size: 15),
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              PrismIconBtn(
+                glyph: AppGlyphs.trash,
+                size: 24,
+                iconSize: 13,
                 tooltip: '删除此挡位',
+                onPressed:
+                    (_busy || _rows.length <= 2) ? null : () => _removeRow(i),
               ),
             ],
           ),
@@ -1256,67 +1257,53 @@ class _VoutLutCalibPanelState extends ConsumerState<VoutLutCalibPanel> {
             children: [
               SizedBox(
                 width: 82,
-                child: TextField(
+                child: PrismTextField(
                   controller: row.dacCtrl,
+                  height: 34,
+                  radius: 9,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: _kDecimalFormatters,
                   textAlign: TextAlign.center,
+                  hintText: 'DAC',
                   style: kMonoStyle.copyWith(fontSize: 12),
-                  decoration: InputDecoration(
-                    hintText: 'DAC',
-                    hintStyle: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.normal,
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.45),
-                    ),
-                    isDense: true,
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                  ),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
                   onChanged: (_) => setState(() {}),
                 ),
               ),
               const SizedBox(width: 6),
-              FilledButton.tonal(
+              PrismButton.tonal(
+                label: '输出',
+                height: 34,
+                fontSize: 11,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
                 onPressed:
                     (_busy || !connected) ? null : () => _outputRawPoint(i),
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  minimumSize: const Size(0, 34),
-                ),
-                child: const Text('输出', style: TextStyle(fontSize: 11)),
               ),
               const SizedBox(width: 6),
               Expanded(
-                child: TextField(
+                child: PrismTextField(
                   controller: row.voutCtrl,
+                  height: 34,
+                  radius: 9,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: _kDecimalFormatters,
+                  hintText: theoryV != null
+                      ? '实测 (约 ${theoryV.toStringAsFixed(2)})'
+                      : '填入实测值',
+                  suffixText: 'V',
                   style: kMonoStyle.copyWith(
-                      fontSize: 12, fontWeight: FontWeight.w600),
-                  decoration: InputDecoration(
-                    hintText: theoryV != null
-                        ? '实测 (约 ${theoryV.toStringAsFixed(2)})'
-                        : '填入实测值',
-                    hintStyle: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.normal,
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.45),
-                    ),
-                    suffixText: 'V',
-                    suffixStyle: kMonoStyle.copyWith(
-                      fontSize: 11,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 8),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
                   ),
                   onChanged: (_) {
                     if (isActive) {
-                      final liveRaw = ref.read(telemetryProvider).adcRaw.vout;
+                      final liveRaw = ref
+                              .read(telemetryProvider.notifier)
+                              .latestAdcRaw
+                              .vout ??
+                          ref.read(telemetryProvider).adcRaw.vout;
                       if (liveRaw != null && liveRaw > 0) {
                         row.adcRaw = liveRaw;
                       }

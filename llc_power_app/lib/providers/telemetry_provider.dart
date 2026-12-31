@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../domain/telemetry_filter.dart';
 import '../models/power_models.dart';
+import '../widgets/live_sparkline.dart';
 import 'logs_provider.dart';
 import 'settings_provider.dart';
 
@@ -132,9 +133,34 @@ class TelemetryNotifier extends Notifier<TelemetryState> {
     _scheduleFlush();
   }
 
+  /// Builds an envelope-downsampled channel series across the full buffered
+  /// history (up to 3600 points) so transient spikes/valleys are preserved.
+  WaveformChannelData buildTrendChannel({
+    required bool isCurrent,
+    int maxPoints = 180,
+  }) {
+    final len = _history.length;
+    if (len == 0) return const WaveformChannelData();
+    final src = _history.toList(growable: false);
+    return downsampleHistoryChannel(
+      src,
+      valueOf: isCurrent ? (p) => p.iout : (p) => p.vout,
+      maxPoints: maxPoints,
+    );
+  }
+
+  /// Latest unthrottled 12-bit ADC frame (0 ms lag, independent of the 50 ms UI batch timer).
+  AdcRawData get latestAdcRaw => _pendingAdc;
+
   void ingestAdcRaw(AdcRawData adc) {
+    final isFirstSample =
+        state.adcRaw.vout == null && state.adcRaw.dacCv == null;
     _pendingAdc = adc;
-    _scheduleFlush();
+    if (isFirstSample) {
+      _flushNow();
+    } else {
+      _scheduleFlush();
+    }
   }
 
   void resetFilter() {

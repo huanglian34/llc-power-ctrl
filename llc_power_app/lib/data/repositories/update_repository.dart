@@ -4,9 +4,11 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -94,8 +96,12 @@ class UpdateRepository {
   static const String _prefLastAutoCheckMsKey = 'llc_last_auto_update_check_ms';
   static const Duration kAutoCheckCooldown = Duration(hours: 12);
 
+  static const MethodChannel _deviceChannel =
+      MethodChannel('com.llcpower.llc_power_app/device');
+
   final Dio _dio;
   String _cachedProxyDirective = 'DIRECT';
+  List<String>? _cachedAndroidAbis;
 
   UpdateRepository({Dio? dio})
       : _dio = dio ??
@@ -377,11 +383,23 @@ class UpdateRepository {
     return digest.toString().toLowerCase() == normalized;
   }
 
+  Future<void> _refreshAndroidAbis() async {
+    if (!Platform.isAndroid || _cachedAndroidAbis != null) return;
+    try {
+      final abis =
+          await _deviceChannel.invokeListMethod<String>('getSupportedAbis');
+      if (abis != null && abis.isNotEmpty) {
+        _cachedAndroidAbis = abis;
+      }
+    } catch (_) {}
+  }
+
   Future<ReleaseInfo?> fetchLatestRelease({
     UpdateSourceMode sourceMode = UpdateSourceMode.auto,
     String customMirror = '',
   }) async {
     await _refreshSystemProxy();
+    await _refreshAndroidAbis();
     final normCustom = normalizeMirrorPrefix(customMirror);
 
     switch (sourceMode) {
@@ -757,8 +775,18 @@ class UpdateRepository {
   }) {
     final version = normalizeVersion(tagName);
     ReleaseAsset? guessed;
+    final primaryAbi = (_cachedAndroidAbis != null && _cachedAndroidAbis!.isNotEmpty)
+        ? _cachedAndroidAbis!.first.toLowerCase()
+        : 'arm64-v8a';
+    final androidFileToken = primaryAbi.contains('arm64')
+        ? 'arm64'
+        : primaryAbi.contains('armeabi')
+            ? 'armeabi-v7a'
+            : primaryAbi.contains('x86_64')
+                ? 'x86_64'
+                : 'arm64';
     final name = Platform.isAndroid
-        ? 'llc_power_app-$tagName-arm64.apk'
+        ? 'llc_power_app-$tagName-$androidFileToken.apk'
         : Platform.isWindows
             ? 'llc_power_app-$tagName-windows-x64.zip'
             : null;
@@ -791,19 +819,60 @@ class UpdateRepository {
     );
   }
 
-  ReleaseAsset? _pickAssetForCurrentPlatform(List<ReleaseAsset> assets) {
+  /// Selects the best release artifact for the target platform and Android ABI list.
+  static ReleaseAsset? pickAssetForPlatform(
+    List<ReleaseAsset> assets, {
+    required bool isAndroid,
+    required bool isWindows,
+    List<String> androidAbis = const [],
+  }) {
     if (assets.isEmpty) return null;
-    if (Platform.isAndroid) {
-      for (final a in assets) {
-        final lower = a.name.toLowerCase();
-        if (lower.endsWith('.apk') && lower.contains('arm64')) return a;
+    if (isAndroid) {
+      final apks = assets
+          .where((a) => a.name.toLowerCase().endsWith('.apk'))
+          .toList(growable: false);
+      if (apks.isEmpty) return null;
+
+      bool matchesToken(String name, String abi) {
+        final lower = name.toLowerCase();
+        final a = abi.toLowerCase();
+        if (a.contains('arm64')) {
+          return lower.contains('arm64-v8a') || lower.contains('arm64');
+        }
+        if (a.contains('armeabi')) {
+          return lower.contains('armeabi-v7a') || lower.contains('armeabi');
+        }
+        if (a.contains('x86_64')) return lower.contains('x86_64');
+        if (a == 'x86') {
+          return lower.contains('x86') && !lower.contains('x86_64');
+        }
+        return false;
       }
-      for (final a in assets) {
-        if (a.name.toLowerCase().endsWith('.apk')) return a;
+
+      for (final abi in androidAbis) {
+        for (final a in apks) {
+          if (matchesToken(a.name, abi)) return a;
+        }
+      }
+      // Prefer universal APK (one without explicit ABI suffix) over wrong-ABI APK.
+      for (final a in apks) {
+        final lower = a.name.toLowerCase();
+        final isSplit = lower.contains('arm64') ||
+            lower.contains('armeabi') ||
+            lower.contains('x86_64') ||
+            lower.contains('-x86.');
+        if (!isSplit) return a;
+      }
+      // Only fall back to arm64 if no ABI list was supplied.
+      if (androidAbis.isEmpty) {
+        for (final a in apks) {
+          if (a.name.toLowerCase().contains('arm64')) return a;
+        }
+        return apks.first;
       }
       return null;
     }
-    if (Platform.isWindows) {
+    if (isWindows) {
       for (final a in assets) {
         if (a.name.toLowerCase().endsWith('.exe')) return a;
       }
@@ -817,6 +886,15 @@ class UpdateRepository {
       return null;
     }
     return null;
+  }
+
+  ReleaseAsset? _pickAssetForCurrentPlatform(List<ReleaseAsset> assets) {
+    return pickAssetForPlatform(
+      assets,
+      isAndroid: Platform.isAndroid,
+      isWindows: Platform.isWindows,
+      androidAbis: _cachedAndroidAbis ?? const [],
+    );
   }
 
   Future<String> downloadAsset(
@@ -926,6 +1004,13 @@ class UpdateRepository {
     }
 
     if (Platform.isAndroid) {
+      final installStatus = await Permission.requestInstallPackages.status;
+      if (!installStatus.isGranted) {
+        final req = await Permission.requestInstallPackages.request();
+        if (!req.isGranted) {
+          throw Exception('请先在系统设置中允许“安装未知应用”权限后再试');
+        }
+      }
       final result = await OpenFilex.open(
         filePath,
         type: 'application/vnd.android.package-archive',

@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 /// Keeps all tab children alive (preserving form drafts & scroll positions)
 /// while animating tab switches with a subtle fade + slide transition.
@@ -80,8 +81,7 @@ class _AnimatedTabStackState extends State<AnimatedTabStack>
             child: TickerMode(
               enabled: i == widget.index,
               child: FadeTransition(
-                opacity:
-                    i == widget.index ? _fade : kAlwaysCompleteAnimation,
+                opacity: i == widget.index ? _fade : kAlwaysCompleteAnimation,
                 child: SlideTransition(
                   position: i == widget.index
                       ? _slide
@@ -195,7 +195,7 @@ class _PulseStatusDotState extends State<PulseStatusDot>
   }
 }
 
-/// Thin 2px indeterminate progress bar that smoothly fades in while connecting/scanning.
+/// Thin 2.5px indeterminate progress bar that smoothly fades in while connecting/scanning.
 class ConnectingProgressBar extends StatelessWidget {
   final bool active;
   final Color? color;
@@ -208,7 +208,7 @@ class ConnectingProgressBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final cs = context.colorScheme;
     final barColor = color ?? cs.primary;
     return SizedBox(
       height: 2.5,
@@ -216,10 +216,14 @@ class ConnectingProgressBar extends StatelessWidget {
         opacity: active ? 1.0 : 0.0,
         duration: const Duration(milliseconds: 200),
         child: active
-            ? LinearProgressIndicator(
-                minHeight: 2.5,
-                color: barColor,
-                backgroundColor: barColor.withValues(alpha: 0.14),
+            ? Theme(
+                data: Theme.of(context).copyWith(
+                  colorScheme: cs.copyWith(primary: barColor),
+                ),
+                child: LinearProgressIndicator(
+                  minHeight: 2.5,
+                  backgroundColor: barColor.withValues(alpha: 0.14),
+                ),
               )
             : const SizedBox.shrink(),
       ),

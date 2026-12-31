@@ -1,60 +1,62 @@
 import 'dart:math' as math;
 
 import 'package:flutter/widget_previews.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:shadcn_ui/shadcn_ui.dart';
+import 'package:flutter/widgets.dart';
+import 'package:prism_ui/prism_ui.dart';
 
 import 'models/power_models.dart';
 import 'theme/app_theme.dart';
-
-const TextStyle _kPreviewMono = TextStyle(
-  fontFamily: 'Teko',
-  fontWeight: FontWeight.w600,
-  fontFeatures: [FontFeature.tabularFigures()],
-);
+import 'ui/app_glyphs.dart';
+import 'ui/app_localizations.dart';
+import 'widgets/prism_components.dart';
 
 Widget _wrapTheme({
-  required bool cyber,
+  required SeedTheme seed,
   required bool dark,
+  AppColorStyle style = AppColorStyle.vivid,
   required Widget child,
 }) {
-  final shadTheme = buildShadTheme(
-    cyber ? SeedTheme.cyber : SeedTheme.shadcn,
-    dark,
-  );
-  return ShadTheme(
-    data: shadTheme,
-    child: Container(
-      color: shadTheme.colorScheme.background,
-      padding: const EdgeInsets.all(12),
-      child: child,
+  final theme = buildAppTheme(seed, dark, colorStyle: style);
+  return Directionality(
+    textDirection: TextDirection.ltr,
+    child: Localizations(
+      locale: const Locale('zh', 'CN'),
+      delegates: appLocalizationsDelegates,
+      child: Theme(
+        data: theme,
+        child: Surface(
+          color: SurfaceLevel.page.colorOf(theme.colorScheme),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: child,
+          ),
+        ),
+      ),
     ),
   );
 }
 
 Widget _buildInstrumentHeader({
-  required bool cyber,
+  required SeedTheme seed,
   required bool dark,
   required bool isRunning,
 }) {
-  final vColor = dark ? const Color(0xFF34D399) : const Color(0xFF0F9D58);
-  final iColor = dark ? const Color(0xFF60A5FA) : const Color(0xFF1A73E8);
-  final pColor = dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+  final vColor = AppAccents.voltage(dark);
+  final iColor = AppAccents.current(dark);
+  final pColor = AppAccents.power(dark);
 
   return _wrapTheme(
-    cyber: cyber,
+    seed: seed,
     dark: dark,
     child: Builder(
       builder: (context) {
-        final cs = ShadTheme.of(context).colorScheme;
-        return ShadCard(
+        final cs = context.colorScheme;
+        final liveBorder = isRunning ? AppAccents.success(dark) : null;
+        return PrismCard(
+          radius: AppCorner.lg,
           padding: const EdgeInsets.all(12),
-          border: isRunning
-              ? ShadBorder.all(
-                  color: dark ? const Color(0xFF34D399) : const Color(0xFF059669),
-                  width: 1.5,
-                )
-              : null,
+          borderColor: liveBorder,
+          borderWidth: liveBorder != null ? 1.5 : 1.0,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -63,11 +65,19 @@ Widget _buildInstrumentHeader({
                   Expanded(
                     child: _ReadoutCell('实测电压', '48.02', 'V', vColor, cs),
                   ),
-                  Container(width: 1, height: 30, color: cs.border),
+                  Container(
+                    width: 0.8,
+                    height: 30,
+                    color: cs.onSurface.withValues(alpha: 0.1),
+                  ),
                   Expanded(
                     child: _ReadoutCell('实测电流', '05.40', 'A', iColor, cs),
                   ),
-                  Container(width: 1, height: 30, color: cs.border),
+                  Container(
+                    width: 0.8,
+                    height: 30,
+                    color: cs.onSurface.withValues(alpha: 0.1),
+                  ),
                   Expanded(
                     child: _ReadoutCell('实时功率', '259.3', 'W', pColor, cs),
                   ),
@@ -76,38 +86,35 @@ Widget _buildInstrumentHeader({
               const SizedBox(height: 10),
               Row(
                 children: [
-                  ShadBadge.secondary(
-                    child: Text(
-                      isRunning ? '● RUN' : '● STANDBY',
-                      style: _kPreviewMono.copyWith(fontSize: 11),
-                    ),
+                  PrismBadge(
+                    label: isRunning ? '● RUN' : '● STANDBY',
+                    color: isRunning
+                        ? AppAccents.success(dark)
+                        : cs.onSurfaceVariant,
+                    mono: true,
                   ),
                   const SizedBox(width: 6),
-                  const ShadBadge.outline(
-                    child: Text('CV 恒压', style: TextStyle(fontSize: 10)),
+                  PrismBadge(
+                    label: 'CV 恒压',
+                    color: cs.primary,
+                    mono: true,
                   ),
                   const Spacer(),
                   if (isRunning)
-                    ShadButton.destructive(
-                      size: ShadButtonSize.sm,
+                    PrismButton.destructive(
+                      label: '关闭 OFF',
+                      glyph: AppGlyphs.powerOff,
                       height: 30,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      fontSize: 11,
                       onPressed: () {},
-                      leading: const Icon(LucideIcons.powerOff, size: 13),
-                      child: const Text('关闭 OFF',
-                          style: TextStyle(fontSize: 11)),
                     )
                   else
-                    ShadButton(
-                      size: ShadButtonSize.sm,
+                    PrismButton.success(
+                      label: '开启 ON',
+                      glyph: AppGlyphs.power,
                       height: 30,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      backgroundColor: const Color(0xFF059669),
-                      foregroundColor: Colors.white,
+                      fontSize: 11,
                       onPressed: () {},
-                      leading: const Icon(LucideIcons.power, size: 13),
-                      child: const Text('开启 ON',
-                          style: TextStyle(fontSize: 11)),
                     ),
                 ],
               ),
@@ -124,7 +131,7 @@ class _ReadoutCell extends StatelessWidget {
   final String value;
   final String unit;
   final Color color;
-  final ShadColorScheme cs;
+  final ColorScheme cs;
 
   const _ReadoutCell(this.label, this.value, this.unit, this.color, this.cs);
 
@@ -133,7 +140,10 @@ class _ReadoutCell extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: TextStyle(fontSize: 10, color: cs.mutedForeground)),
+        Text(
+          label,
+          style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+        ),
         const SizedBox(height: 2),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -142,11 +152,13 @@ class _ReadoutCell extends StatelessWidget {
           children: [
             Text(
               value,
-              style: _kPreviewMono.copyWith(fontSize: 19, color: color),
+              style: kDisplayNumStyle.copyWith(fontSize: 24, color: color),
             ),
             const SizedBox(width: 2),
-            Text(unit,
-                style: TextStyle(fontSize: 10, color: cs.mutedForeground)),
+            Text(
+              unit,
+              style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+            ),
           ],
         ),
       ],
@@ -187,22 +199,22 @@ class _PreviewWavePainter extends CustomPainter {
 }
 
 @Preview(
-  name: '仪表顶栏 · 极简工程白',
+  name: '仪表顶栏 · 棱镜蓝浅色',
   group: 'LLC 监控台',
   size: Size(390, 130),
   brightness: Brightness.light,
 )
-Widget instrumentHeaderShadcnLight() =>
-    _buildInstrumentHeader(cyber: false, dark: false, isRunning: false);
+Widget instrumentHeaderPrismLight() =>
+    _buildInstrumentHeader(seed: SeedTheme.shadcn, dark: false, isRunning: false);
 
 @Preview(
-  name: '仪表顶栏 · 机能黑 (RUN)',
+  name: '仪表顶栏 · 机能黑深色 (RUN)',
   group: 'LLC 监控台',
   size: Size(390, 130),
   brightness: Brightness.dark,
 )
 Widget instrumentHeaderCyberDark() =>
-    _buildInstrumentHeader(cyber: true, dark: true, isRunning: true);
+    _buildInstrumentHeader(seed: SeedTheme.cyber, dark: true, isRunning: true);
 
 @Preview(
   name: '实时 V/I 趋势波形',
@@ -212,9 +224,9 @@ Widget instrumentHeaderCyberDark() =>
 )
 Widget liveWavePreview() {
   return _wrapTheme(
-    cyber: false,
+    seed: SeedTheme.shadcn,
     dark: true,
-    child: ShadCard(
+    child: PrismCard(
       padding: const EdgeInsets.all(12),
       child: Row(
         children: [
@@ -223,16 +235,19 @@ Widget liveWavePreview() {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('VOUT 47.98 ~ 48.04 V',
-                    style: _kPreviewMono.copyWith(
-                        fontSize: 10, color: const Color(0xFF34D399))),
+                Text(
+                  'VOUT 47.98 ~ 48.04 V',
+                  style: kMonoStyle.copyWith(
+                    fontSize: 10,
+                    color: AppAccents.voltage(true),
+                  ),
+                ),
                 const SizedBox(height: 6),
                 SizedBox(
                   height: 38,
                   width: double.infinity,
                   child: CustomPaint(
-                    painter:
-                        _PreviewWavePainter(const Color(0xFF34D399), 0.0),
+                    painter: _PreviewWavePainter(AppAccents.voltage(true), 0.0),
                   ),
                 ),
               ],
@@ -244,16 +259,19 @@ Widget liveWavePreview() {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('IOUT 5.36 ~ 5.44 A',
-                    style: _kPreviewMono.copyWith(
-                        fontSize: 10, color: const Color(0xFF60A5FA))),
+                Text(
+                  'IOUT 5.36 ~ 5.44 A',
+                  style: kMonoStyle.copyWith(
+                    fontSize: 10,
+                    color: AppAccents.current(true),
+                  ),
+                ),
                 const SizedBox(height: 6),
                 SizedBox(
                   height: 38,
                   width: double.infinity,
                   child: CustomPaint(
-                    painter:
-                        _PreviewWavePainter(const Color(0xFF60A5FA), 1.4),
+                    painter: _PreviewWavePainter(AppAccents.current(true), 1.4),
                   ),
                 ),
               ],
@@ -266,42 +284,34 @@ Widget liveWavePreview() {
 }
 
 @Preview(
-  name: 'Shadcn 快捷操作按钮组',
-  group: 'Shadcn 控件',
+  name: 'Prism 快捷操作按钮组',
+  group: 'Prism 控件',
   size: Size(390, 110),
   brightness: Brightness.light,
 )
-Widget shadControlsPreview() {
+Widget prismControlsPreview() {
   return _wrapTheme(
-    cyber: false,
+    seed: SeedTheme.shadcn,
     dark: false,
-    child: ShadCard(
+    child: PrismCard(
       padding: const EdgeInsets.all(12),
       child: Wrap(
         spacing: 8,
         runSpacing: 8,
         children: [
-          ShadButton(
-            size: ShadButtonSize.sm,
+          PrismButton(label: '下发 48.00V', height: 32, onPressed: () {}),
+          PrismButton.outline(
+            label: '清故障',
+            glyph: AppGlyphs.rotateCcw,
+            height: 32,
             onPressed: () {},
-            child: const Text('下发 48.00V'),
           ),
-          ShadButton.outline(
-            size: ShadButtonSize.sm,
+          PrismButton.tonal(label: '电流校零', height: 32, onPressed: () {}),
+          PrismButton.destructive(
+            label: '急停 OFF',
+            glyph: AppGlyphs.powerOff,
+            height: 32,
             onPressed: () {},
-            leading: const Icon(LucideIcons.rotateCcw, size: 13),
-            child: const Text('清故障'),
-          ),
-          ShadButton.secondary(
-            size: ShadButtonSize.sm,
-            onPressed: () {},
-            child: const Text('电流校零'),
-          ),
-          ShadButton.destructive(
-            size: ShadButtonSize.sm,
-            onPressed: () {},
-            leading: const Icon(LucideIcons.powerOff, size: 13),
-            child: const Text('急停 OFF'),
           ),
         ],
       ),

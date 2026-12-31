@@ -2,6 +2,10 @@ import 'dart:convert';
 
 enum SeedTheme { blue, teal, amber, violet, cyber, shadcn }
 
+enum AppColorStyle { vivid, tinted, soft, monochrome }
+
+enum AppGlassMode { none, standard, ultra }
+
 enum DisplayFilterMode { off, balanced, steady }
 
 enum UpdateSourceMode { auto, gitcode, github, customMirror }

@@ -3,11 +3,27 @@ package com.llcpower.llc_power_app
 import android.os.Build
 import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableHighRefreshRate()
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.llcpower.llc_power_app/device",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getSdkInt" -> result.success(Build.VERSION.SDK_INT)
+                "getSupportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun enableHighRefreshRate() {

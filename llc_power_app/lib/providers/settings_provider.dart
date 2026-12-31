@@ -45,6 +45,26 @@ class SettingsNotifier extends Notifier<AppSettings> {
     await ref.read(settingsRepositoryProvider).saveDarkMode(next);
   }
 
+  Future<void> setColorStyle(AppColorStyle style) async {
+    state = state.copyWith(colorStyle: style);
+    await ref.read(settingsRepositoryProvider).saveColorStyle(style);
+  }
+
+  Future<void> setPureBlack(bool value) async {
+    state = state.copyWith(pureBlack: value);
+    await ref.read(settingsRepositoryProvider).savePureBlack(value);
+  }
+
+  Future<void> setGlassMode(AppGlassMode mode) async {
+    state = state.copyWith(glassMode: mode);
+    await ref.read(settingsRepositoryProvider).saveGlassMode(mode);
+  }
+
+  Future<void> setSidebarExpanded(bool expanded) async {
+    state = state.copyWith(sidebarExpanded: expanded);
+    await ref.read(settingsRepositoryProvider).saveSidebarExpanded(expanded);
+  }
+
   Future<void> setDisplayFilterMode(DisplayFilterMode mode) async {
     state = state.copyWith(displayFilterMode: mode);
     await ref.read(settingsRepositoryProvider).saveDisplayFilterMode(mode);
@@ -99,6 +119,50 @@ class SettingsNotifier extends Notifier<AppSettings> {
     final normalized = SettingsRepository.normalizeCurrentPresets(presets);
     state = state.copyWith(currentPresets: normalized);
     await ref.read(settingsRepositoryProvider).saveCurrentPresets(normalized);
+  }
+
+  Future<void> setLastBleAddress(String address) async {
+    final trimmed = address.trim();
+    if (trimmed == state.lastBleAddress) return;
+    state = state.copyWith(lastBleAddress: trimmed);
+    await ref.read(settingsRepositoryProvider).saveLastBleAddress(trimmed);
+  }
+
+  Future<void> saveTrendPreferences({
+    String? scaleMode,
+    String? window,
+    bool? tall,
+  }) async {
+    state = state.copyWith(
+      trendScaleMode: scaleMode ?? state.trendScaleMode,
+      trendWindow: window ?? state.trendWindow,
+      trendTall: tall ?? state.trendTall,
+    );
+    await ref.read(settingsRepositoryProvider).saveTrendPreferences(
+          scaleMode: scaleMode,
+          window: window,
+          tall: tall,
+        );
+  }
+
+  Future<void> saveControlDraft({
+    bool? viAutoSend,
+    int? fanDuty,
+    double? lastTargetV,
+    double? lastTargetI,
+  }) async {
+    state = state.copyWith(
+      viAutoSend: viAutoSend ?? state.viAutoSend,
+      lastFanDuty: fanDuty != null ? fanDuty.clamp(0, 100) : state.lastFanDuty,
+      lastTargetV: lastTargetV ?? state.lastTargetV,
+      lastTargetI: lastTargetI ?? state.lastTargetI,
+    );
+    await ref.read(settingsRepositoryProvider).saveControlDraft(
+          viAutoSend: viAutoSend,
+          fanDuty: fanDuty,
+          lastTargetV: lastTargetV,
+          lastTargetI: lastTargetI,
+        );
   }
 }
 

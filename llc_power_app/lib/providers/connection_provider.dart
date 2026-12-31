@@ -8,6 +8,7 @@ import '../core/protocol.dart';
 import '../data/transports/ble_ch9141_transport.dart';
 import '../data/transports/win_serial_transport.dart';
 import '../models/power_models.dart';
+import 'control_provider.dart';
 import 'logs_provider.dart';
 import 'session_provider.dart';
 import 'settings_provider.dart';
@@ -82,8 +83,18 @@ class ConnectionNotifier extends Notifier<ConnectionStateData> {
     if (ref.read(autoInitProvider) && isSerial) {
       unawaited(Future.microtask(refreshSerialPorts));
     }
+    ref.listen<String>(
+      settingsProvider.select((s) => s.lastBleAddress),
+      (prev, next) {
+        if (next.isNotEmpty && state.selectedBleAddress.isEmpty) {
+          state = state.copyWith(selectedBleAddress: next);
+        }
+      },
+    );
+    final savedBle = ref.read(settingsProvider).lastBleAddress;
     return ConnectionStateData(
       transportMode: isSerial ? 'serial' : 'ble',
+      selectedBleAddress: savedBle,
     );
   }
 
@@ -170,8 +181,7 @@ class ConnectionNotifier extends Notifier<ConnectionStateData> {
       );
       _log('已打开串口 $dev @ $baudRate', LogLevel.ok);
 
-      await session.sendCmd(kCmdSetStream, [250 & 0xFF, (250 >> 8) & 0xFF]);
-      await session.sendCmd(kCmdSysAction, [kSysActGetInfo]);
+      unawaited(syncFromDevice(enableStreamAfter: true));
     } catch (e) {
       session.detach();
       await _serial.close();
@@ -283,6 +293,7 @@ class ConnectionNotifier extends Notifier<ConnectionStateData> {
           if (!ref.mounted) return;
           session.detach();
           ref.read(telemetryProvider.notifier).resetFilter();
+          ref.read(controlDraftProvider.notifier).resetSync();
           state = state.copyWith(status: const ConnectionStatus());
           _log('BLE 设备已断开: $address', LogLevel.err);
         },
@@ -316,9 +327,9 @@ class ConnectionNotifier extends Notifier<ConnectionStateData> {
         '(noResp=${res.writeWithoutResponse}, MTU=${res.mtu} B, 载荷=${res.maxPayload} B)',
         LogLevel.ok,
       );
+      unawaited(ref.read(settingsProvider.notifier).setLastBleAddress(address));
 
-      await session.sendCmd(kCmdSetStream, [250 & 0xFF, (250 >> 8) & 0xFF]);
-      await session.sendCmd(kCmdSysAction, [kSysActGetInfo]);
+      unawaited(syncFromDevice(enableStreamAfter: true));
     } catch (e) {
       session.detach();
       await _ble.cleanupRefs();
@@ -342,10 +353,73 @@ class ConnectionNotifier extends Notifier<ConnectionStateData> {
     await _ble.close();
     session.detach();
     ref.read(telemetryProvider.notifier).resetFilter();
+    ref.read(controlDraftProvider.notifier).resetSync();
     state = state.copyWith(status: const ConnectionStatus());
 
     if (wasConnected && !silent) {
       _log('连接已断开', LogLevel.info);
+    }
+  }
+
+  int _parseHexVerByte(String raw) {
+    final s = raw.trim();
+    if (s.startsWith('0x') || s.startsWith('0X')) {
+      return int.tryParse(s.substring(2), radix: 16) ?? 0;
+    }
+    return int.tryParse(s) ?? 0;
+  }
+
+  /// Reads device info, calibration/protection params, and (on protocol >= 0x11)
+  /// active target V/I & fan mode from the MCU so the UI never reverts to defaults.
+  Future<void> syncFromDevice({
+    bool enableStreamAfter = false,
+    bool forceOverwriteDraft = false,
+  }) async {
+    final session = ref.read(powerSessionProvider);
+    if (!session.isAttached) return;
+
+    final info = await session.queryDeviceInfo();
+    if (!ref.mounted || !state.status.connected) return;
+
+    for (final p in kParams) {
+      if (!ref.mounted || !state.status.connected) return;
+      await session.queryParam(p.id);
+      await Future.delayed(const Duration(milliseconds: 25));
+    }
+
+    final protoVer = info != null ? _parseHexVerByte(info.protoVer) : 0x11;
+    if (protoVer >= 0x11) {
+      final tvMv = await session.queryParam(kParamTargetVoutMv);
+      await Future.delayed(const Duration(milliseconds: 25));
+      final tiMa = await session.queryParam(kParamTargetIoutMa);
+      await Future.delayed(const Duration(milliseconds: 25));
+      final fanPacked = await session.queryParam(kParamFanState);
+      if (!ref.mounted || !state.status.connected) return;
+
+      ref.read(controlDraftProvider.notifier).syncFromDevice(
+            targetV: tvMv != null ? tvMv / 1000.0 : null,
+            targetI: tiMa != null ? tiMa / 1000.0 : null,
+            fanManual: fanPacked != null ? ((fanPacked & 0x100) != 0) : null,
+            fanDuty: fanPacked != null ? (fanPacked & 0xFF) : null,
+            forceOverwriteDraft: forceOverwriteDraft,
+          );
+      _log(
+        '已从下位机同步运行参数与目标值'
+        '${tvMv != null ? ' (V=${(tvMv / 1000.0).toStringAsFixed(2)}V' : ''}'
+        '${tiMa != null ? ', I=${(tiMa / 1000.0).toStringAsFixed(2)}A)' : (tvMv != null ? ')' : '')}',
+        LogLevel.ok,
+      );
+    } else {
+      _log(
+        '当前固件协议 ${info?.protoVer ?? '未知'} 低于 v1.1，已跳过目标 V/I/风扇回读',
+        LogLevel.warn,
+      );
+    }
+
+    if (enableStreamAfter && ref.mounted && state.status.connected) {
+      try {
+        await session.sendCmd(kCmdSetStream, [250 & 0xFF, (250 >> 8) & 0xFF]);
+      } catch (_) {}
     }
   }
 
