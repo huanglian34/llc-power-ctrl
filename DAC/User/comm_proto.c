@@ -458,14 +458,53 @@ static void handle_frame(CommPort_t port, uint8_t cmd, const uint8_t *p, uint8_t
             }
             else if (p[0] == SYS_ACT_SAVE_CALIB)
             {
-                uint8_t ok = ParamStore_Save();
-                send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_FAULT_LOCK);
+                if (Power_GetState() != POWER_STATE_STANDBY)
+                {
+                    send_ack(port, cmd, PROTO_ERR_NOT_STANDBY);
+                }
+                else
+                {
+                    uint8_t ok = ParamStore_Save();
+                    send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_BAD_PARAM);
+                }
             }
             else if (p[0] == SYS_ACT_RESET_CALIB)
             {
-                uint8_t ok = ParamStore_ResetCalib();
-                send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_FAULT_LOCK);
-                send_telemetry(port);
+                if (Power_GetState() != POWER_STATE_STANDBY)
+                {
+                    send_ack(port, cmd, PROTO_ERR_NOT_STANDBY);
+                }
+                else
+                {
+                    uint8_t ok = ParamStore_ResetCalib();
+                    send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_BAD_PARAM);
+                    send_telemetry(port);
+                }
+            }
+            else if (p[0] == SYS_ACT_SAVE_USER_CFG)
+            {
+                if (Power_GetState() != POWER_STATE_STANDBY)
+                {
+                    send_ack(port, cmd, PROTO_ERR_NOT_STANDBY);
+                }
+                else
+                {
+                    uint8_t ok = ParamStore_SaveUserCfg();
+                    send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_BAD_PARAM);
+                }
+            }
+            else if (p[0] == SYS_ACT_RESET_USER_CFG)
+            {
+                if (Power_GetState() != POWER_STATE_STANDBY)
+                {
+                    send_ack(port, cmd, PROTO_ERR_NOT_STANDBY);
+                }
+                else
+                {
+                    uint8_t ok = ParamStore_ResetUserCfg();
+                    send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_BAD_PARAM);
+                    send_telemetry(port);
+                }
             }
             else
             {
@@ -509,6 +548,15 @@ static void handle_frame(CommPort_t port, uint8_t cmd, const uint8_t *p, uint8_t
                 case PARAM_DAC_CV_OFFSET:   send_param_resp(port, p[0], (int32_t)PWM_DAC_GetOffset01Mv(PWM_DAC_CH_CV)); break;
                 case PARAM_DAC_CC_GAIN:     send_param_resp(port, p[0], (int32_t)PWM_DAC_GetGainX10000(PWM_DAC_CH_CC)); break;
                 case PARAM_DAC_CC_OFFSET:   send_param_resp(port, p[0], (int32_t)PWM_DAC_GetOffset01Mv(PWM_DAC_CH_CC)); break;
+                case PARAM_TARGET_VOUT_MV:  send_param_resp(port, p[0], (int32_t)Power_GetTargetVoutMv()); break;
+                case PARAM_TARGET_IOUT_MA:  send_param_resp(port, p[0], (int32_t)Power_GetTargetIoutMa()); break;
+                case PARAM_FAN_STATE:
+                    {
+                        int32_t packed = (int32_t)(Fan_GetDutyPct() & 0xFFU) |
+                                         ((Fan_GetMode() == FAN_MODE_MANUAL) ? 0x100 : 0);
+                        send_param_resp(port, p[0], packed);
+                    }
+                    break;
                 default:                    send_ack(port, cmd, PROTO_ERR_BAD_PARAM); break;
             }
             break;
@@ -533,6 +581,20 @@ static void handle_frame(CommPort_t port, uint8_t cmd, const uint8_t *p, uint8_t
                     case PARAM_DAC_CV_OFFSET:   if (val >= -32768 && val <= 32767) ok = PWM_DAC_SetOffset01Mv(PWM_DAC_CH_CV, (int16_t)val); break;
                     case PARAM_DAC_CC_GAIN:     if (val >= 0 && val <= 65535) ok = PWM_DAC_SetGainX10000(PWM_DAC_CH_CC, (uint16_t)val); break;
                     case PARAM_DAC_CC_OFFSET:   if (val >= -32768 && val <= 32767) ok = PWM_DAC_SetOffset01Mv(PWM_DAC_CH_CC, (int16_t)val); break;
+                    case PARAM_TARGET_VOUT_MV:
+                        if (val >= (int32_t)POWER_VOUT_MIN_MV && val <= (int32_t)POWER_VOUT_MAX_MV)
+                        {
+                            Power_SetTargetVoutMv((uint32_t)val);
+                            ok = 1U;
+                        }
+                        break;
+                    case PARAM_TARGET_IOUT_MA:
+                        if (val >= 0 && val <= 50000)
+                        {
+                            Power_SetTargetIoutMa((uint32_t)val);
+                            ok = 1U;
+                        }
+                        break;
                     default:                    ok = 0U; break;
                 }
                 send_ack(port, cmd, (ok != 0U) ? PROTO_ERR_OK : PROTO_ERR_BAD_PARAM);

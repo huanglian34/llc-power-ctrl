@@ -62,6 +62,8 @@ void         Power_ClearFault(void);        /* 清除故障锁存回到待机 */
 
 void         Power_SetTargetVoutMv(uint32_t vout_mv);
 void         Power_SetTargetIoutMa(uint32_t iout_ma);
+uint32_t     Power_GetTargetVoutMv(void);
+uint32_t     Power_GetTargetIoutMa(void);
 
 PowerState_t Power_GetState(void);
 uint8_t      Power_GetFaultFlags(void);

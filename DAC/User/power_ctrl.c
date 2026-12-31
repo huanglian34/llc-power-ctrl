@@ -15,6 +15,7 @@ static uint32_t     s_ovp_limit_mv = POWER_OVP_LIMIT_MV;
 static uint32_t     s_ocp_limit_ma = POWER_OCP_LIMIT_MA;
 static int16_t      s_otp_limit_01c = POWER_OTP_LIMIT_01C;
 static uint32_t     s_target_vout_mv = POWER_VOUT_MIN_MV;
+static uint32_t     s_target_iout_ma = 0U;
 
 /* 输出电压多点分段校准表：生效表 + 上位机逐点写入暂存表 */
 static PowerVoutCalPoint_t s_vout_cal_active[POWER_VOUT_CAL_MAX_POINTS];
@@ -64,6 +65,7 @@ void Power_Init(void)
     s_ocp_start_tick = 0U;
     s_otp_start_tick = 0U;
     s_target_vout_mv = POWER_VOUT_MIN_MV;
+    s_target_iout_ma = 0U;
 }
 
 /**
@@ -205,6 +207,8 @@ void Power_SetTargetIoutMa(uint32_t iout_ma)
         iout_ma = 50000U;
     }
 
+    s_target_iout_ma = iout_ma;
+
     /* V_IREF(0.1mV) = iout_ma * isense_mv_per_a / 100，纯 32 位运算 */
     uint32_t iref_01mv = (iout_ma * ADC_Monitor_GetIsenseMvPerA() + 50U) / 100U;
     uint32_t dac_01mv = 0U;
@@ -226,6 +230,22 @@ void Power_SetTargetIoutMa(uint32_t iout_ma)
         dac_01mv = PWM_DAC_VREF_01MV;
     }
     PWM_DAC_SetVoltage01Mv(PWM_DAC_CH_CC, (uint16_t)dac_01mv);
+}
+
+/**
+ * @brief  获取当前目标输出电压设定值（单位 mV）
+ */
+uint32_t Power_GetTargetVoutMv(void)
+{
+    return s_target_vout_mv;
+}
+
+/**
+ * @brief  获取当前目标限流电流设定值（单位 mA）
+ */
+uint32_t Power_GetTargetIoutMa(void)
+{
+    return s_target_iout_ma;
 }
 
 /**

@@ -10,18 +10,18 @@ extern "C" {
 /* ADC 通道在 DMA 缓冲区中的索引（与 CubeMX ADC1 Rank 1~6 一一对应） */
 typedef enum
 {
-    ADC_CH_VOUT = 0,    /* PA4 / IN4: MCU_ADC_V (输出电压 1/25 分压) */
+    ADC_CH_VOUT = 0,    /* PA7 / IN7: MCU_ADC_V (输出电压 1/25 分压) */
     ADC_CH_DAC_CV,      /* PA5 / IN5: DAC_CV    (CV 设定电压回采) */
     ADC_CH_IOUT,        /* PA6 / IN6: MCU_ADC_A (INA180 电流放大输出) */
-    ADC_CH_DAC_CC,      /* PA7 / IN7: DAC_CC    (CC 设定电压回采) */
-    ADC_CH_TEMP_A,      /* PB0 / IN8: TEMP_A    (NTC RT1) */
-    ADC_CH_TEMP_B,      /* PB1 / IN9: TEMP_B    (NTC RT3) */
+    ADC_CH_DAC_CC,      /* PA4 / IN4: DAC_CC    (CC 设定电压回采) */
+    ADC_CH_TEMP_A,      /* PB0 / IN8: TEMP_A    (MF52B103F3950L060, 10kΩ B25/50=3950) */
+    ADC_CH_TEMP_B,      /* PB1 / IN9: TEMP_B    (MF52B103F3950L060, 10kΩ B25/50=3950) */
     ADC_CH_COUNT
 } AdcChannel_t;
 
 /* 硬件标定参数（可按实测板卡微调） */
 #define ADC_VDDA_MV                 3300U   /* VDDA 参考电压 (mV) */
-#define ADC_VOUT_DIV_NUM            31U     /* 输出电压分压比分子: (150k+150k+10k)/10k = 31 */
+#define ADC_VOUT_DIV_NUM            25U     /* 输出电压分压比分子: (120k+120k+10k)/10k = 25 */
 #define ADC_VOUT_DIV_DEN            1U
 
 /* 电流灵敏度 (uV/mA，即 mV/A)：

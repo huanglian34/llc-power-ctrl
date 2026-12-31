@@ -59,14 +59,14 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define BLE_AT_Pin GPIO_PIN_1
 #define BLE_AT_GPIO_Port GPIOA
-#define MCU_ADC_V_Pin GPIO_PIN_4
-#define MCU_ADC_V_GPIO_Port GPIOA
+#define DAC_CC_Pin GPIO_PIN_4
+#define DAC_CC_GPIO_Port GPIOA
 #define DAC_CV_Pin GPIO_PIN_5
 #define DAC_CV_GPIO_Port GPIOA
 #define MCU_ADC_A_Pin GPIO_PIN_6
 #define MCU_ADC_A_GPIO_Port GPIOA
-#define DAC_CC_Pin GPIO_PIN_7
-#define DAC_CC_GPIO_Port GPIOA
+#define MCU_ADC_V_Pin GPIO_PIN_7
+#define MCU_ADC_V_GPIO_Port GPIOA
 #define TEMP_A_Pin GPIO_PIN_0
 #define TEMP_A_GPIO_Port GPIOB
 #define TEMP_B_Pin GPIO_PIN_1

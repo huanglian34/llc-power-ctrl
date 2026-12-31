@@ -8,8 +8,8 @@ extern "C" {
 #include "main.h"
 
 /* 协议与固件版本 */
-#define PROTO_VERSION           0x10U   /* v1.0 */
-#define FW_VERSION              0x10U   /* v1.0 */
+#define PROTO_VERSION           0x11U   /* v1.1: 支持目标 V/I/风扇查询与用户配置掉电保存 */
+#define FW_VERSION              0x11U   /* v1.1 */
 
 /* 帧格式常量（全帧 <= 20 字节，适配 BLE 20B MTU） */
 #define PROTO_SOF0              0xAAU
@@ -44,6 +44,7 @@ extern "C" {
 #define PROTO_ERR_UNKNOWN_CMD   0x02U
 #define PROTO_ERR_BAD_PARAM     0x03U
 #define PROTO_ERR_FAULT_LOCK    0x04U
+#define PROTO_ERR_NOT_STANDBY   0x05U
 
 /* SYS_ACTION 子命令 */
 #define SYS_ACT_CLEAR_FAULT     0x01U
@@ -52,6 +53,8 @@ extern "C" {
 #define SYS_ACT_GET_ADC_RAW     0x04U
 #define SYS_ACT_SAVE_CALIB      0x05U   /* 保存 DAC/ADC 校准参数到 Flash (仅待机态允许) */
 #define SYS_ACT_RESET_CALIB     0x06U   /* 恢复 DAC 默认校准并保存到 Flash (仅待机态允许) */
+#define SYS_ACT_SAVE_USER_CFG   0x07U   /* 保存保护阈值/开机 V-I/风扇配置到 Flash (仅待机态允许) */
+#define SYS_ACT_RESET_USER_CFG  0x08U   /* 恢复默认用户配置并保存到 Flash (保留校准表，仅待机态允许) */
 
 /* 参数 ID (PARAM_GET / PARAM_SET) */
 #define PARAM_OVP_LIMIT_MV      0x01U
@@ -63,6 +66,9 @@ extern "C" {
 #define PARAM_DAC_CV_OFFSET     0x07U   /* DAC_CV 零偏 (0.1mV, -2000~+2000, 默认 0) */
 #define PARAM_DAC_CC_GAIN       0x08U   /* DAC_CC 增益系数 x10000 (8500~11500, 默认 10000) */
 #define PARAM_DAC_CC_OFFSET     0x09U   /* DAC_CC 零偏 (0.1mV, -2000~+2000, 默认 0) */
+#define PARAM_TARGET_VOUT_MV    0x0AU   /* 当前目标输出电压 (mV, R/W) */
+#define PARAM_TARGET_IOUT_MA    0x0BU   /* 当前目标限流电流 (mA, R/W) */
+#define PARAM_FAN_STATE         0x0CU   /* 风扇状态 (RO: bit0..7=duty, bit8=manual) */
 
 /* 默认主动上报周期 (ms) */
 #define PROTO_BLE_STREAM_MS     250U    /* 蓝牙默认 4 Hz 主动推送 */

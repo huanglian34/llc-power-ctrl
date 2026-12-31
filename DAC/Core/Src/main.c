@@ -106,8 +106,8 @@ int main(void)
   Power_Init();
   PWM_DAC_Init();
   ADC_Monitor_Init();
-  ParamStore_Load();
   Fan_Init();
+  ParamStore_Load();
   BLE_Init();
   Comm_Init();
   /* USER CODE END 2 */

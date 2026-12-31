@@ -55,9 +55,9 @@ void MX_ADC1_Init(void)
     Error_Handler();
   }
 
-  /** Configure Regular Channel
+  /** Configure Regular Channel (Rank 1: PA7 / MCU_ADC_V)
   */
-  sConfig.Channel = ADC_CHANNEL_4;
+  sConfig.Channel = ADC_CHANNEL_7;
   sConfig.Rank = ADC_REGULAR_RANK_1;
   sConfig.SamplingTime = ADC_SAMPLETIME_71CYCLES_5;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
@@ -83,9 +83,9 @@ void MX_ADC1_Init(void)
     Error_Handler();
   }
 
-  /** Configure Regular Channel
+  /** Configure Regular Channel (Rank 4: PA4 / DAC_CC)
   */
-  sConfig.Channel = ADC_CHANNEL_7;
+  sConfig.Channel = ADC_CHANNEL_4;
   sConfig.Rank = ADC_REGULAR_RANK_4;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
@@ -137,7 +137,7 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef* adcHandle)
     PB0     ------> ADC1_IN8
     PB1     ------> ADC1_IN9
     */
-    GPIO_InitStruct.Pin = MCU_ADC_V_Pin|DAC_CV_Pin|MCU_ADC_A_Pin|DAC_CC_Pin;
+    GPIO_InitStruct.Pin = DAC_CC_Pin|DAC_CV_Pin|MCU_ADC_A_Pin|MCU_ADC_V_Pin;
     GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
@@ -187,7 +187,7 @@ void HAL_ADC_MspDeInit(ADC_HandleTypeDef* adcHandle)
     PB0     ------> ADC1_IN8
     PB1     ------> ADC1_IN9
     */
-    HAL_GPIO_DeInit(GPIOA, MCU_ADC_V_Pin|DAC_CV_Pin|MCU_ADC_A_Pin|DAC_CC_Pin);
+    HAL_GPIO_DeInit(GPIOA, DAC_CC_Pin|DAC_CV_Pin|MCU_ADC_A_Pin|MCU_ADC_V_Pin);
 
     HAL_GPIO_DeInit(GPIOB, TEMP_A_Pin|TEMP_B_Pin);
 
